@@ -26,7 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # downloads and hashes only: nothing from the archives runs with this job's token
+      # downloads and hashes only: nothing from the archives runs with this job's token.
+      # It must not edit a workflow file: the token cannot push those.
       - id: bump
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -20,8 +20,6 @@ on:
   pull_request:
   # bump-pdfium starts CI for the branch it pushes
   workflow_dispatch:
-env:
-  PDFIUM_RELEASE: chromium/8206
 jobs:
   build:
     strategy:
@@ -30,19 +28,15 @@ jobs:
           - os: ubuntu-latest
             pdfium: linux-x64
             libdir: lib
-            sha256: d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89
           - os: ubuntu-24.04-arm
             pdfium: linux-arm64
             libdir: lib
-            sha256: f45c3e58b3d1a478533ac19fd8a508e19c6bb847a98de6b320c0e51b14628971
           - os: windows-latest
             pdfium: win-x64
             libdir: bin
-            sha256: 6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489
           - os: macos-15
             pdfium: mac-arm64
             libdir: lib
-            sha256: ff8b91a67548f723170700a4b6ca68d4facf40c12996b503f33b7a8b440fbc45
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -58,12 +52,16 @@ jobs:
       - run: cargo build --release
       - name: fetch pdfium
         run: |
-          curl -sfL "https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_RELEASE}/pdfium-${{ matrix.pdfium }}.tgz" -o pdfium.tgz
+          # the pin is a plain file so the bump-pdfium workflow can change it
+          TAG=$(awk '$1 == "tag" { print $2 }' pdfium.pin)
+          SUM=$(awk -v f="pdfium-${{ matrix.pdfium }}.tgz" '$1 == "sha256" && $3 == f { print $2 }' pdfium.pin)
+          [ -n "$TAG" ] && [ -n "$SUM" ] || { echo "pdfium.pin has no entry for ${{ matrix.pdfium }}"; exit 1; }
+          curl -sfL "https://github.com/bblanchon/pdfium-binaries/releases/download/${TAG}/pdfium-${{ matrix.pdfium }}.tgz" -o pdfium.tgz
           # macOS sha256sum is BSD's and cannot -c from stdin
           if [ "${RUNNER_OS}" = macOS ]; then
-            echo "${{ matrix.sha256 }}  pdfium.tgz" | shasum -a 256 -c
+            echo "${SUM}  pdfium.tgz" | shasum -a 256 -c
           else
-            echo "${{ matrix.sha256 }}  pdfium.tgz" | sha256sum -c
+            echo "${SUM}  pdfium.tgz" | sha256sum -c
           fi
           mkdir -p pdfium && tar xzf pdfium.tgz -C pdfium
       - run: PDFIUM_PATH=pdfium/${{ matrix.libdir }} tests/smoke.sh
