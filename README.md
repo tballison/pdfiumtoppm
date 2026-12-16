@@ -21,8 +21,7 @@ via [pdfium-render](https://crates.io/crates/pdfium-render) that speaks a
 subset of Poppler's `pdftoppm` command line. Unsupported flags are rejected,
 not ignored; `pdftoppm` remains the reference for behavior here. This project does not
 promise to track Poppler's development, and it adds a few flags `pdftoppm`
-lacks (`-pages`, `-j`, `-max-pages`, `-max-pixels`, `-max-memory`, `-max-time`,
-`-png-compress`, `-strict`).
+lacks, marked `+` under [Options](#options).
 
 Independent project; not affiliated with Google, PDFium, pdfium-binaries, or pdfium-render.
 
@@ -37,33 +36,48 @@ edges; bug reports with a sample PDF are welcome.
 
 ```
 pdfiumtoppm [options] <PDF-file> [<image-root>]
-  -f <int>            first page
-  -l <int>            last page
-  -r <fp>             DPI (default 150)
-  -scale-to <int>     scale the long edge to this many pixels
-  -pages <list>       pages and ranges, e.g. 3,7,12-40 (not with -f/-l)
-  -max-pages <int>    render at most this many pages (after -f/-l or -pages)
-  -max-pixels <int>   downscale any page whose width*height exceeds this
-  -max-memory <int>   memory limit in MiB; exit 4 if any page hits it
-                      (Linux/Windows only; default 4096 or half of RAM,
-                      whichever is lower; 0 = none)
-  -max-time <fp>      wall-clock limit in seconds for the whole run; exit 5
-  -j <int>            render with up to this many processes (default 1)
-  -png                write PNG (default binary PPM/PGM)
-  -png-compress <int> PNG zlib level 0-9 (default 1; pdftoppm uses 6)
-  -jpeg               write JPEG
-  -jpegopt <string>   quality=0-100 (default 75), progressive=y|n,
-                      optimize=y|n; comma-separated
-  -gray               grayscale
-  -cropbox            crop box rather than media box (always on; accepted)
-  -singlefile         write only the first page, as <image-root>.<ext>
-  -manifest <path>    write one JSON line per page (see below)
-  -strict             exit 99 if any page failed to render
-  -opw <string>       owner password
-  -upw <string>       user password
-  -pdfium <path>      directory containing the pdfium library
-  -v                  print version, and the pdfium library found
-  -h                  print usage
+  + marks an option pdftoppm does not have
+
+Pages
+    -f <int>            first page
+    -l <int>            last page
+  + -pages <list>       pages and ranges, e.g. 3,7,12-40 (not with -f/-l)
+  + -max-pages <int>    render at most this many pages (after -f/-l or -pages)
+    -singlefile         write only the first page, as <image-root>.<ext>
+
+Size
+    -r <fp>             DPI (default 150)
+    -scale-to <int>     scale the long edge to this many pixels
+  + -max-pixels <int>   downscale any page whose width*height exceeds this
+
+Format
+    -png                write PNG (default binary PPM/PGM)
+  + -png-compress <int> PNG zlib level 0-9 (default 1; pdftoppm uses 6)
+    -jpeg               write JPEG
+    -jpegopt <string>   quality=0-100 (default 75), progressive=y|n,
+                        optimize=y|n; comma-separated
+    -gray               grayscale
+    -cropbox            crop box rather than media box (always on; accepted)
+
+Limits and speed
+  + -max-memory <int>   memory limit in MiB; exit 4 if any page hits it
+                        (Linux/Windows only; default 4096 or half of RAM,
+                        whichever is lower; 0 = none)
+  + -max-time <fp>      wall-clock limit in seconds for the whole run; exit 5
+  + -j <int>            render with up to this many processes (default 1)
+
+Reporting
+  + -manifest <path>    write one JSON line per page (see below)
+  + -strict             exit 99 if any page failed to render
+
+Input
+    -opw <string>       owner password
+    -upw <string>       user password
+  + -pdfium <path>      directory containing the pdfium library
+
+Other
+    -v                  print version, and the pdfium library found
+    -h                  print usage
 ```
 
 `-pages` takes single pages and inclusive ranges, counted from 1 and separated by
