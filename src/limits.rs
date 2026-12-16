@@ -98,7 +98,45 @@ pub(crate) fn physical_memory() -> Option<u64> {
             libc::sysconf(libc::_SC_PAGESIZE),
         )
     };
-    (pages > 0 && page > 0).then(|| pages as u64 * page as u64)
+    let host = (pages > 0 && page > 0).then(|| pages as u64 * page as u64);
+    // a container's limit, not its host's RAM
+    [host, cgroup_memory()].into_iter().flatten().min()
+}
+
+/// Bytes from a cgroup's `memory.max` (v2) or `memory.limit_in_bytes` (v1); `None` for no limit.
+#[cfg(any(target_os = "linux", test))]
+fn parse_cgroup_limit(text: &str) -> Option<u64> {
+    // v2 says "max"; v1 says a number near i64::MAX
+    text.trim()
+        .parse()
+        .ok()
+        .filter(|b| (1..1 << 60).contains(b))
+}
+
+/// This process's cgroup v2 directory, from `/proc/self/cgroup`.
+#[cfg(any(target_os = "linux", test))]
+fn cgroup_v2_dir(text: &str) -> Option<&str> {
+    text.lines().find_map(|l| l.strip_prefix("0::"))
+}
+
+#[cfg(target_os = "linux")]
+fn cgroup_memory() -> Option<u64> {
+    use std::path::PathBuf;
+    let limit = |f: PathBuf| parse_cgroup_limit(&std::fs::read_to_string(f).ok()?);
+    let root = PathBuf::from("/sys/fs/cgroup");
+    let mut limits = vec![limit(root.join("memory/memory.limit_in_bytes"))];
+    let own = std::fs::read_to_string("/proc/self/cgroup").ok();
+    if let Some(dir) = own.as_deref().and_then(cgroup_v2_dir) {
+        // a limit on any ancestor binds
+        let mut dir = root.join(dir.trim_start_matches('/'));
+        while dir.starts_with(&root) {
+            limits.push(limit(dir.join("memory.max")));
+            if !dir.pop() {
+                break;
+            }
+        }
+    }
+    limits.into_iter().flatten().min()
 }
 
 const DEFAULT_MAX_MEMORY_MIB: u64 = 4096;
@@ -269,6 +307,25 @@ pub(crate) fn hard_exit(code: i32) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cgroup_limits_parse() {
+        assert_eq!(parse_cgroup_limit("1073741824\n"), Some(1 << 30));
+        assert_eq!(parse_cgroup_limit("max\n"), None);
+        assert_eq!(parse_cgroup_limit("9223372036854771712\n"), None);
+        assert_eq!(parse_cgroup_limit("0\n"), None);
+        assert_eq!(parse_cgroup_limit(""), None);
+        assert_eq!(cgroup_v2_dir("0::/\n"), Some("/"));
+        assert_eq!(
+            cgroup_v2_dir("0::/user.slice/a.scope\n"),
+            Some("/user.slice/a.scope")
+        );
+        assert_eq!(
+            cgroup_v2_dir("12:memory:/docker/abc\n1:name=systemd:/docker/abc\n"),
+            None
+        );
+        assert_eq!(cgroup_v2_dir("1:name=systemd:/x\n0::/y\n"), Some("/y"));
+    }
 
     #[test]
     fn default_max_memory_is_4g_or_half_ram() {

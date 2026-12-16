@@ -20,6 +20,7 @@ use std::process::exit;
 
 use pdfium_render::prelude::*;
 
+use crate::limits::{physical_memory, resolve_max_memory};
 use crate::EXIT_OTHER;
 
 /// The binding and the library file it came from (`None`: the system library path).
@@ -121,6 +122,10 @@ pub(crate) fn print_version(explicit: Option<&Path>) {
             println!("pdfium library: on the system library path\npdfium version: unknown")
         }
         Err(e) => println!("pdfium library: none loaded\n{e}"),
+    }
+    match resolve_max_memory(None, physical_memory()) {
+        Some(m) => println!("default -max-memory: {m} MiB"),
+        None => println!("default -max-memory: none"),
     }
 }
 
