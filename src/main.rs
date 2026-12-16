@@ -41,36 +41,44 @@ const WORKER_ALL_FAILED: i32 = 11;
 
 const USAGE: &str = "\
 Usage: pdfiumtoppm [options] <PDF-file> [<image-root>]
-  -f <int>           : first page to print
-  -l <int>           : last page to print
-  -pages <list>      : pages and ranges to print, e.g. 3,7,12-40 (not with -f/-l)
-  -r <fp>            : resolution, in DPI (default is 150)
-  -scale-to <int>    : scales each page to fit within scale-to*scale-to pixel box
-  -max-pages <int>   : render at most this many pages (after -f/-l or -pages)
-  -max-pixels <int>  : downscale any page whose width*height would exceed this
-  -max-memory <int>  : memory limit in MiB (RLIMIT_AS on Linux, a Job Object on
-                       Windows; unsupported elsewhere); exit 4 if hit (default:
-                       4096 or half of RAM, whichever is lower; 0 disables; on
-                       Linux a crash far below the limit exits 99 instead);
-                       with -j, for each process
-  -max-time <fp>     : wall-clock limit in seconds for the whole run; exit 5 if hit
-  -j <int>           : render with up to this many processes, never more than
-                       there are pages (default 1; needs <image-root>)
-  -png               : generate a PNG file (default is PPM)
-  -png-compress <int>: PNG zlib level 0-9 (default 1; pdftoppm uses 6)
-  -jpeg              : generate a JPEG file
-  -jpegopt <string>  : jpeg options, with format <opt1>=<val1>[,<optN>=<valN>]*
-                       (quality=0-100, default 75; progressive=y|n; optimize=y|n)
-  -gray              : generate a grayscale image file
-  -cropbox           : use the crop box rather than media box (always on here)
-  -singlefile        : write only the first page and do not add digits
-  -manifest <path>   : write one JSON line per page (status, file, size, dpi, bytes, ms)
-  -strict            : exit 99 if any page failed to render
-  -opw <string>      : owner password (for encrypted files)
-  -upw <string>      : user password (for encrypted files)
-  -pdfium <path>     : directory containing the pdfium library
-  -v                 : print version info, and the pdfium library found
-  -h                 : print usage information
+  + marks an option pdftoppm does not have
+Pages:
+    -f <int>           : first page to print
+    -l <int>           : last page to print
+  + -pages <list>      : pages and ranges to print, e.g. 3,7,12-40 (not with -f/-l)
+  + -max-pages <int>   : render at most this many pages (after -f/-l or -pages)
+    -singlefile        : write only the first page and do not add digits
+Size:
+    -r <fp>            : resolution, in DPI (default is 150)
+    -scale-to <int>    : scales each page to fit within scale-to*scale-to pixel box
+  + -max-pixels <int>  : downscale any page whose width*height would exceed this
+Format:
+    -png               : generate a PNG file (default is PPM)
+  + -png-compress <int>: PNG zlib level 0-9 (default 1; pdftoppm uses 6)
+    -jpeg              : generate a JPEG file
+    -jpegopt <string>  : jpeg options, with format <opt1>=<val1>[,<optN>=<valN>]*
+                         (quality=0-100, default 75; progressive=y|n; optimize=y|n)
+    -gray              : generate a grayscale image file
+    -cropbox           : use the crop box rather than media box (always on here)
+Limits and speed:
+  + -max-memory <int>  : memory limit in MiB (RLIMIT_AS on Linux, a Job Object on
+                         Windows; unsupported elsewhere); exit 4 if hit (default:
+                         4096 or half of RAM, whichever is lower; 0 disables; on
+                         Linux a crash far below the limit exits 99 instead);
+                         with -j, for each process
+  + -max-time <fp>     : wall-clock limit in seconds for the whole run; exit 5 if hit
+  + -j <int>           : render with up to this many processes, never more than
+                         there are pages (default 1; needs <image-root>)
+Reporting:
+  + -manifest <path>   : write one JSON line per page (status, file, size, dpi, bytes, ms)
+  + -strict            : exit 99 if any page failed to render
+Input:
+    -opw <string>      : owner password (for encrypted files)
+    -upw <string>      : user password (for encrypted files)
+  + -pdfium <path>     : directory containing the pdfium library
+Other:
+    -v                 : print version info, and the pdfium library found
+    -h                 : print usage information
 Environment:
   PDFIUM_PATH        : directory containing the pdfium library
 The pdfium library (libpdfium.so / libpdfium.dylib / pdfium.dll) is searched

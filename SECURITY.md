@@ -18,12 +18,13 @@ limitations under the License.
 
 ## Scope
 
-This tool renders untrusted PDFs and is expected to be run under an external
-timeout with resource limits (`-max-memory` is a convenience, not a sandbox). 
+This tool renders untrusted PDFs and is expected to be run with resource limits
+of the caller's own (`-max-memory` and `-max-time` are conveniences, not a
+sandbox).
 Crashes, hangs, and excessive memory or CPU use
 on malicious input are therefore **not** security issues here. `-max-pages` and
-`-max-pixels` bound output size and `-max-memory` bounds address space (exit 4 when hit);
-nothing bounds time. Under `-max-memory`, a fatal signal is classified as
+`-max-pixels` bound output size, `-max-memory` bounds address space (exit 4 when hit;
+Linux and Windows only), and `-max-time` bounds the run (exit 5). Under `-max-memory`, a fatal signal is classified as
 out-of-memory (exit 4) or crash (exit 99) by how full the address space was;
 that is a heuristic, so a crash reported as exit 4 may still be a PDFium
 bug worth a sample.

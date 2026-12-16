@@ -21,49 +21,77 @@ via [pdfium-render](https://crates.io/crates/pdfium-render) that speaks a
 subset of Poppler's `pdftoppm` command line. Unsupported flags are rejected,
 not ignored; `pdftoppm` remains the reference for behavior here. This project does not
 promise to track Poppler's development, and it adds a few flags `pdftoppm`
-lacks (`-pages`, `-j`, `-max-pages`, `-max-pixels`, `-max-memory`, `-max-time`,
-`-png-compress`, `-strict`).
+lacks, marked `+` under [Options](#options).
 
 Independent project; not affiliated with Google, PDFium, pdfium-binaries, or pdfium-render.
+
+```sh
+pdfiumtoppm -png -r 150 in.pdf out                 # out-1.png, out-2.png, ...
+pdfiumtoppm -png -r 150 -pages 3,7,12-40 -j 4 -manifest out.jsonl in.pdf out
+```
+
+What it is for: page images for OCR and other pipelines, from PDFs that may be
+hostile. It has limits on memory, time, pixels and pages, writes each file
+whole or not at all, and can report one JSON line per page. `-pages` and `-j`
+render a chosen set of pages with several processes. Measurements against
+`pdftoppm` are under [Comparing with pdftoppm](#comparing-with-pdftoppm);
+downloads are on the
+[releases page](https://github.com/tballison/pdfiumtoppm/releases).
 
 ## Status
 
 Early. 0.1.0 was written in a morning, largely by an AI agent under human
 direction and review, then checked against 1000 Common Crawl PDFs (see
-[docs/pdftoppm-comparison.md](docs/pdftoppm-comparison.md)). Expect rough
-edges; bug reports with a sample PDF are welcome.
+[docs/pdftoppm-comparison.md](docs/pdftoppm-comparison.md)); later releases
+were made the same way. Expect rough edges; bug reports with a sample PDF are
+welcome.
 
 ## Options
 
 ```
 pdfiumtoppm [options] <PDF-file> [<image-root>]
-  -f <int>            first page
-  -l <int>            last page
-  -r <fp>             DPI (default 150)
-  -scale-to <int>     scale the long edge to this many pixels
-  -pages <list>       pages and ranges, e.g. 3,7,12-40 (not with -f/-l)
-  -max-pages <int>    render at most this many pages (after -f/-l or -pages)
-  -max-pixels <int>   downscale any page whose width*height exceeds this
-  -max-memory <int>   memory limit in MiB; exit 4 if any page hits it
-                      (Linux/Windows only; default 4096 or half of RAM,
-                      whichever is lower; 0 = none)
-  -max-time <fp>      wall-clock limit in seconds for the whole run; exit 5
-  -j <int>            render with up to this many processes (default 1)
-  -png                write PNG (default binary PPM/PGM)
-  -png-compress <int> PNG zlib level 0-9 (default 1; pdftoppm uses 6)
-  -jpeg               write JPEG
-  -jpegopt <string>   quality=0-100 (default 75), progressive=y|n,
-                      optimize=y|n; comma-separated
-  -gray               grayscale
-  -cropbox            crop box rather than media box (always on; accepted)
-  -singlefile         write only the first page, as <image-root>.<ext>
-  -manifest <path>    write one JSON line per page (see below)
-  -strict             exit 99 if any page failed to render
-  -opw <string>       owner password
-  -upw <string>       user password
-  -pdfium <path>      directory containing the pdfium library
-  -v                  print version, and the pdfium library found
-  -h                  print usage
+  + marks an option pdftoppm does not have
+
+Pages
+    -f <int>            first page
+    -l <int>            last page
+  + -pages <list>       pages and ranges, e.g. 3,7,12-40 (not with -f/-l)
+  + -max-pages <int>    render at most this many pages (after -f/-l or -pages)
+    -singlefile         write only the first page, as <image-root>.<ext>
+
+Size
+    -r <fp>             DPI (default 150)
+    -scale-to <int>     scale the long edge to this many pixels
+  + -max-pixels <int>   downscale any page whose width*height exceeds this
+
+Format
+    -png                write PNG (default binary PPM/PGM)
+  + -png-compress <int> PNG zlib level 0-9 (default 1; pdftoppm uses 6)
+    -jpeg               write JPEG
+    -jpegopt <string>   quality=0-100 (default 75), progressive=y|n,
+                        optimize=y|n; comma-separated
+    -gray               grayscale
+    -cropbox            crop box rather than media box (always on; accepted)
+
+Limits and speed
+  + -max-memory <int>   memory limit in MiB; exit 4 if any page hits it
+                        (Linux/Windows only; default 4096 or half of RAM,
+                        whichever is lower; 0 = none)
+  + -max-time <fp>      wall-clock limit in seconds for the whole run; exit 5
+  + -j <int>            render with up to this many processes (default 1)
+
+Reporting
+  + -manifest <path>    write one JSON line per page (see below)
+  + -strict             exit 99 if any page failed to render
+
+Input
+    -opw <string>       owner password
+    -upw <string>       user password
+  + -pdfium <path>      directory containing the pdfium library
+
+Other
+    -v                  print version, and the pdfium library found
+    -h                  print usage
 ```
 
 `-pages` takes single pages and inclusive ranges, counted from 1 and separated by
@@ -101,8 +129,8 @@ Stdout is not atomic: a crash can leave a partial image in the stream.
 Each page is written to `<file>.part` and renamed into place when complete, so
 an output file that exists is never truncated, even after a crash or a full
 disk. PNGs carry a pHYs chunk and JPEGs a JFIF density with the effective DPI, as
-`pdftoppm`'s do; OCR
-engines size text from it (tesseract mis-segments tables without it).
+`pdftoppm`'s do; OCR engines size text from it (tesseract mis-segments tables
+without it).
 Exit codes as `pdftoppm`: 0 ok, 1 could not open PDF, 2 could not write, 99
 other (including an empty page range); plus, ours, 4 when `-max-memory` was
 hit and 5 when `-max-time` was.
@@ -291,7 +319,8 @@ Tags `v*` publish `pdfiumtoppm-<tag>-linux-{x64,arm64}.tar.gz` and
 differences, timings, and whether a page scores better with its red and
 blue channels swapped (the 0.1.0 color bug; mean pixel distance alone does
 not catch it); results and caveats are in
-[docs/pdftoppm-comparison.md](docs/pdftoppm-comparison.md). Rasterization is
+[docs/pdftoppm-comparison.md](docs/pdftoppm-comparison.md), measured with
+0.2.0 on one laptop. Rasterization is
 ~1.5-2x faster; end-to-end PDF-to-PNG is ~7-10x, almost entirely because
 `pdftoppm` has no encoder-effort option (`-png-compress` here). For
 tesseract, fast PNG beats PPM: raw PPM/PGM is ~10x the bytes and carries no
@@ -311,8 +340,8 @@ Other ways to render with PDFium, each with its own strengths:
 - [Poppler](https://poppler.freedesktop.org/)'s `pdftoppm`: the original, with
   far more options than this tool supports.
 
-This tool's only distinction is speaking `pdftoppm`'s command line with
-`-max-*` limits, as one small binary.
+This tool's distinction is speaking `pdftoppm`'s command line with `-max-*`
+limits and a per-page manifest, as one small binary.
 
 ## Credits
 
