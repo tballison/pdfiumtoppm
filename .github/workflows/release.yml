@@ -17,7 +17,7 @@ on:
   push:
     tags: ['v*']
 env:
-  PDFIUM_RELEASE: chromium/8125
+  PDFIUM_RELEASE: chromium/8206
 permissions:
   contents: write
 jobs:
@@ -29,22 +29,22 @@ jobs:
             pdfium: linux-x64
             libdir: lib
             library: libpdfium.so
-            sha256: e1c3ce6e270cb5e0c20816b379ad9f2c1309972697c505f508de92bf5e7d6659
+            sha256: d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89
           - os: ubuntu-24.04-arm
             pdfium: linux-arm64
             libdir: lib
             library: libpdfium.so
-            sha256: 8b8818f2ec57d1b213d952ca6d7f0ffeca9d0110487d0e20ad83ba918bc92efa
+            sha256: f45c3e58b3d1a478533ac19fd8a508e19c6bb847a98de6b320c0e51b14628971
           - os: windows-latest
             pdfium: win-x64
             libdir: bin
             library: pdfium.dll
-            sha256: 9a964261760cff52570aabf038ab346d3a5034dd8b30d0d5fe8861235d356b8b
+            sha256: 6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489
           - os: macos-15
             pdfium: mac-arm64
             libdir: lib
             library: libpdfium.dylib
-            sha256: 4939bd935ac83ddc09a3a4f038bc43a19cea1660316a3667f26cb07a070e139d
+            sha256: ff8b91a67548f723170700a4b6ca68d4facf40c12996b503f33b7a8b440fbc45
     runs-on: ${{ matrix.os }}
     defaults:
       run:
