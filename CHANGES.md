@@ -16,6 +16,12 @@ limitations under the License.
 
 # Changes
 
+## Unreleased
+
+- Linux: the default `-max-memory` (4096 MiB or half of memory) counts the
+  process's cgroup limit, so in a container it is half of the container's
+  memory, not of the host's. `-v` prints the default it would use.
+
 ## 0.4.0
 
 New, ours:

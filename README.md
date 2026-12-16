@@ -165,8 +165,10 @@ only ever downscales. `-max-memory` sets `RLIMIT_AS` on Linux and a Job Object
 commit limit on Windows before the pdfium library is loaded. It is not
 supported elsewhere (macOS rejects `RLIMIT_AS`); there the option is off by
 default and an explicit nonzero value is rejected. On supported
-platforms it defaults to 4096 MiB or half of physical RAM, whichever is
-lower; `-max-memory 0` turns it off. A page that would not fit is skipped with a message and the run
+platforms it defaults to 4096 MiB or half of the memory available, whichever is
+lower; `-max-memory 0` turns it off. Available means the machine's RAM or, on
+Linux, the process's cgroup limit if that is lower, so a container's limit and
+not its host's; `-v` prints the default it would use. A page that would not fit is skipped with a message and the run
 exits 4 after the remaining pages. If the process instead dies mid-page from
 a fatal signal (an allocation failure inside PDFium ends that way), the exit
 code is a guess: 4 when the address space was within a third of the limit,
@@ -290,6 +292,7 @@ PDFIUM_PATH=pdfium/lib pdfiumtoppm -png -r 300 -scale-to 4096 -gray in.pdf out
 pdfiumtoppm version 0.4.0
 pdfium library: /opt/pdfiumtoppm/libpdfium.so
 pdfium version: 161.0.8206.0 (as /opt/pdfiumtoppm/licenses/pdfium-VERSION says)
+default -max-memory: 4096 MiB
 ```
 
 PDFium has no version call and the library does not carry its version, so the
