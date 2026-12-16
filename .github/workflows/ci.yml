@@ -13,7 +13,13 @@
 # limitations under the License.
 
 name: ci
-on: [push, pull_request]
+on:
+  # main only: a branch with a pull request would otherwise run everything twice
+  push:
+    branches: [main]
+  pull_request:
+  # bump-pdfium starts CI for the branch it pushes
+  workflow_dispatch:
 env:
   PDFIUM_RELEASE: chromium/8206
 jobs:
