@@ -1,0 +1,287 @@
+// Copyright 2026 Tim Allison
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! `-max-memory` and `-max-time`, and the state a limit needs when it ends the process.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use crate::manifest::{record, PageRecord};
+use crate::EXIT_TIME;
+
+// what each platform's limit_memory needs
+#[cfg(not(any(windows, target_os = "linux")))]
+use {crate::args::usage_err, std::env};
+#[cfg(target_os = "linux")]
+use {crate::EXIT_MEMORY, std::sync::atomic::AtomicU64};
+#[cfg(any(windows, target_os = "linux"))]
+use {crate::EXIT_OTHER, std::process::exit};
+
+// elsewhere -max-memory is a usage error and there is no default limit
+const MEMORY_LIMIT_SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(crate) fn limit_memory(_mib: u64) {
+    usage_err(&format!(
+        "-max-memory is not supported on {}",
+        env::consts::OS
+    ));
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(crate) fn physical_memory() -> Option<u64> {
+    None
+}
+
+#[cfg(windows)]
+pub(crate) fn physical_memory() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut st: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    st.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: st is a properly sized struct with dwLength set
+    (unsafe { GlobalMemoryStatusEx(&mut st) } != 0).then_some(st.ullTotalPhys)
+}
+
+// Job Object commit limit; no crash-code guess as on Unix: if PDFium itself
+// dies mid-page the process exits with the OS status, not 4
+#[cfg(windows)]
+pub(crate) fn limit_memory(mib: u64) {
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: plain Win32 calls on valid arguments; the job handle lives as long as the process
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        // per process, not per job: -j workers start inside this job
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        info.ProcessMemoryLimit = mib.saturating_mul(1 << 20) as usize;
+        if job.is_null()
+            || SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ) == 0
+            || AssignProcessToJobObject(job, GetCurrentProcess()) == 0
+        {
+            eprintln!(
+                "Error: -max-memory {mib}: {}",
+                std::io::Error::last_os_error()
+            );
+            exit(EXIT_OTHER);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn physical_memory() -> Option<u64> {
+    // SAFETY: plain sysconf queries
+    let (pages, page) = unsafe {
+        (
+            libc::sysconf(libc::_SC_PHYS_PAGES),
+            libc::sysconf(libc::_SC_PAGESIZE),
+        )
+    };
+    (pages > 0 && page > 0).then(|| pages as u64 * page as u64)
+}
+
+const DEFAULT_MAX_MEMORY_MIB: u64 = 4096;
+
+// None = no limit: -max-memory 0, or a platform that cannot set one
+pub(crate) fn resolve_max_memory(flag: Option<u64>, phys: Option<u64>) -> Option<u64> {
+    match flag {
+        Some(0) => None,
+        Some(m) => Some(m),
+        None if MEMORY_LIMIT_SUPPORTED => Some(phys.map_or(DEFAULT_MAX_MEMORY_MIB, |b| {
+            DEFAULT_MAX_MEMORY_MIB.min(b >> 21).max(1)
+        })),
+        None => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+static MEM_LIMIT: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "linux")]
+static PAGE_SIZE: AtomicU64 = AtomicU64::new(0);
+
+// VmSize from /proc/self/statm; only async-signal-safe calls, no allocation
+#[cfg(target_os = "linux")]
+unsafe fn vm_size() -> Option<u64> {
+    let fd = libc::open(c"/proc/self/statm".as_ptr(), libc::O_RDONLY);
+    if fd < 0 {
+        return None;
+    }
+    let mut buf = [0u8; 32];
+    let n = libc::read(fd, buf.as_mut_ptr().cast(), buf.len());
+    libc::close(fd);
+    let mut pages = 0u64;
+    let digits = buf
+        .iter()
+        .take(n.max(0) as usize)
+        .take_while(|b| b.is_ascii_digit());
+    let mut any = false;
+    for b in digits {
+        pages = pages * 10 + u64::from(b - b'0');
+        any = true;
+    }
+    any.then(|| pages * PAGE_SIZE.load(Ordering::Relaxed))
+}
+
+#[cfg(target_os = "linux")]
+extern "C" fn on_fatal_signal(sig: libc::c_int) {
+    let name: &[u8] = match sig {
+        libc::SIGABRT => b"SIGABRT",
+        libc::SIGTRAP => b"SIGTRAP",
+        libc::SIGILL => b"SIGILL",
+        libc::SIGSEGV => b"SIGSEGV",
+        libc::SIGBUS => b"SIGBUS",
+        _ => b"a fatal signal",
+    };
+    // an allocation failure inside pdfium ends in a crash; tell it apart from an ordinary
+    // crash by how close the address space was to the limit (heuristic; unknown counts as OOM)
+    let limit = MEM_LIMIT.load(Ordering::Relaxed);
+    let oom = unsafe { vm_size() }.is_none_or(|v| v.saturating_mul(3) >= limit.saturating_mul(2));
+    let (tail, code): (&[u8], i32) = if oom {
+        (
+            b" with address space near -max-memory; probably out of memory\n",
+            EXIT_MEMORY,
+        )
+    } else {
+        (
+            b" well under -max-memory; probably a PDFium bug, not memory\n",
+            EXIT_OTHER,
+        )
+    };
+    // SAFETY: write and _exit are async-signal-safe
+    unsafe {
+        for m in [b"Error: killed by ".as_slice(), name, tail] {
+            libc::write(2, m.as_ptr().cast(), m.len());
+        }
+        libc::_exit(code);
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn limit_memory(mib: u64) {
+    let bytes = mib.saturating_mul(1 << 20);
+    MEM_LIMIT.store(bytes, Ordering::Relaxed);
+    let bytes = bytes as libc::rlim_t;
+    let lim = libc::rlimit {
+        rlim_cur: bytes,
+        rlim_max: bytes,
+    };
+    // SAFETY: plain syscalls on valid arguments
+    unsafe {
+        PAGE_SIZE.store(
+            libc::sysconf(libc::_SC_PAGESIZE).max(4096) as u64,
+            Ordering::Relaxed,
+        );
+        if libc::setrlimit(libc::RLIMIT_AS, &lim) != 0 {
+            eprintln!(
+                "Error: -max-memory {mib}: {}",
+                std::io::Error::last_os_error()
+            );
+            exit(EXIT_OTHER);
+        }
+        for sig in [
+            libc::SIGABRT,
+            libc::SIGTRAP,
+            libc::SIGILL,
+            libc::SIGSEGV,
+            libc::SIGBUS,
+        ] {
+            libc::signal(
+                sig,
+                on_fatal_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            );
+        }
+    }
+}
+
+pub(crate) static CURRENT_PAGE: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) static CURRENT_PART: Mutex<Option<String>> = Mutex::new(None);
+
+pub(crate) static SUPERVISING: AtomicBool = AtomicBool::new(false);
+
+// pdfium cannot abort a render, so the only way out of a stuck page is ending the process
+pub(crate) fn start_watchdog(secs: f64, elapsed: f64) {
+    std::thread::spawn(move || {
+        let left = (secs - elapsed).max(0.0);
+        std::thread::sleep(Duration::try_from_secs_f64(left).unwrap_or(Duration::ZERO));
+        // the workers were told the time already used and report their own pages
+        if SUPERVISING.load(Ordering::SeqCst) {
+            return;
+        }
+        let part = CURRENT_PART.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = part.as_deref() {
+            let _ = std::fs::remove_file(p);
+        }
+        match CURRENT_PAGE.load(Ordering::SeqCst) {
+            0 => eprintln!("Error: -max-time {secs}s exceeded before rendering"),
+            pg => {
+                eprintln!("Error: -max-time {secs}s exceeded during page {pg}");
+                record(&PageRecord {
+                    page: pg,
+                    status: "timeout",
+                    ..Default::default()
+                });
+            }
+        }
+        hard_exit(EXIT_TIME);
+    });
+}
+
+// skip atexit and static destructors: pdfium is still running on the main thread
+pub(crate) fn hard_exit(code: i32) -> ! {
+    #[cfg(unix)]
+    // SAFETY: _exit only terminates the process
+    unsafe {
+        libc::_exit(code)
+    }
+    #[cfg(windows)]
+    // SAFETY: terminating our own process
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        TerminateProcess(GetCurrentProcess(), code as u32);
+        unreachable!()
+    }
+    #[cfg(not(any(unix, windows)))]
+    exit(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_max_memory_is_4g_or_half_ram() {
+        const G: u64 = 1 << 30;
+        assert_eq!(resolve_max_memory(Some(0), Some(32 * G)), None);
+        assert_eq!(resolve_max_memory(Some(512), Some(32 * G)), Some(512));
+        if MEMORY_LIMIT_SUPPORTED {
+            assert_eq!(resolve_max_memory(None, Some(32 * G)), Some(4096));
+            assert_eq!(resolve_max_memory(None, Some(4 * G)), Some(2048));
+            assert_eq!(resolve_max_memory(None, Some(1)), Some(1));
+            assert_eq!(resolve_max_memory(None, None), Some(4096));
+        } else {
+            assert_eq!(resolve_max_memory(None, Some(32 * G)), None);
+        }
+    }
+}
