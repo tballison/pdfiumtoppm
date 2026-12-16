@@ -16,6 +16,10 @@ limitations under the License.
 
 # Changes
 
+## Unreleased
+
+- pdfium-binaries `chromium/8206` (PDFium 161.0.8206.0).
+
 ## 0.3.0
 
 New, as `pdftoppm`:
