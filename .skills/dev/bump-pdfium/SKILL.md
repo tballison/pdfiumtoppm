@@ -21,6 +21,10 @@ description: Move to a new pdfium-binaries release (and, if needed, pdfium-rende
 
 # Bump pdfium
 
+The `bump-pdfium` workflow does steps 1-3 every Monday (and on demand) and opens
+a pull request; `tests/bump_pdfium.py [chromium/NNNN]` does the same locally.
+Steps 4 and 5 stay with a person, as does any pdfium-render change.
+
 1. Pick the release tag at https://github.com/bblanchon/pdfium-binaries/releases
    (`chromium/NNNN`). Check pdfium-render's changelog for a matching minimum.
 2. Download `pdfium-linux-x64.tgz`, `pdfium-linux-arm64.tgz`,

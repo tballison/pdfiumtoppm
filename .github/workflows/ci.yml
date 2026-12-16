@@ -13,7 +13,8 @@
 # limitations under the License.
 
 name: ci
-on: [push, pull_request]
+# workflow_dispatch: bump-pdfium starts CI for the branch it pushes
+on: [push, pull_request, workflow_dispatch]
 env:
   PDFIUM_RELEASE: chromium/8125
 jobs:
