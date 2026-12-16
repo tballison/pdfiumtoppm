@@ -18,6 +18,11 @@ limitations under the License.
 
 ## Unreleased
 
+New, ours:
+
+- `-pages <list>`: pages and ranges in one call, such as `3,7,12-40`. Pages are
+  rendered in ascending order, each once; pages the document does not have are
+  skipped with a warning. Not with `-f`/`-l`.
 - pdfium-binaries `chromium/8206` (PDFium 161.0.8206.0).
 
 ## 0.3.0

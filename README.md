@@ -21,7 +21,7 @@ via [pdfium-render](https://crates.io/crates/pdfium-render) that speaks a
 subset of Poppler's `pdftoppm` command line. Unsupported flags are rejected,
 not ignored; `pdftoppm` remains the reference for behavior here. This project does not
 promise to track Poppler's development, and it adds a few flags `pdftoppm`
-lacks (`-max-pages`, `-max-pixels`, `-max-memory`, `-max-time`,
+lacks (`-pages`, `-max-pages`, `-max-pixels`, `-max-memory`, `-max-time`,
 `-png-compress`, `-strict`).
 
 Independent project; not affiliated with Google, PDFium, pdfium-binaries, or pdfium-render.
@@ -41,7 +41,8 @@ pdfiumtoppm [options] <PDF-file> [<image-root>]
   -l <int>            last page
   -r <fp>             DPI (default 150)
   -scale-to <int>     scale the long edge to this many pixels
-  -max-pages <int>    render at most this many pages (after -f/-l)
+  -pages <list>       pages and ranges, e.g. 3,7,12-40 (not with -f/-l)
+  -max-pages <int>    render at most this many pages (after -f/-l or -pages)
   -max-pixels <int>   downscale any page whose width*height exceeds this
   -max-memory <int>   memory limit in MiB; exit 4 if any page hits it
                       (Linux/Windows only; default 4096 or half of RAM,
@@ -63,6 +64,12 @@ pdfiumtoppm [options] <PDF-file> [<image-root>]
   -v                  print version
   -h                  print usage
 ```
+
+`-pages` takes single pages and inclusive ranges, counted from 1 and separated by
+commas (`3,7,12-40`). Pages are rendered in ascending order and each only once,
+whatever the order given. Pages the document does not have are skipped with a
+warning; if none remain the run exits 99. A malformed list, or `-pages` with
+`-f`/`-l`, is a usage error. `-max-pages` then keeps the first that many.
 
 Output: `<image-root>-<N>.<ext>`, where `N` is the PDF page number
 zero-padded to the width of the document's page count, as in `pdftoppm`:

@@ -40,9 +40,10 @@ const USAGE: &str = "\
 Usage: pdfiumtoppm [options] <PDF-file> [<image-root>]
   -f <int>           : first page to print
   -l <int>           : last page to print
+  -pages <list>      : pages and ranges to print, e.g. 3,7,12-40 (not with -f/-l)
   -r <fp>            : resolution, in DPI (default is 150)
   -scale-to <int>    : scales each page to fit within scale-to*scale-to pixel box
-  -max-pages <int>   : render at most this many pages
+  -max-pages <int>   : render at most this many pages (after -f/-l or -pages)
   -max-pixels <int>  : downscale any page whose width*height would exceed this
   -max-memory <int>  : memory limit in MiB (RLIMIT_AS on Linux, a Job Object on
                        Windows; unsupported elsewhere); exit 4 if hit (default:
@@ -74,6 +75,7 @@ Without <image-root>, images are written to stdout.";
 struct Opts {
     first: Option<u32>,
     last: Option<u32>,
+    pages: Option<Vec<(u32, u32)>>,
     dpi: f32,
     scale_to: Option<u32>,
     max_pages: Option<u32>,
@@ -142,6 +144,7 @@ fn parse_args() -> Opts {
     let mut args = env::args().skip(1);
     let mut first = None;
     let mut last = None;
+    let mut pages = None;
     let mut dpi: f32 = 150.0;
     let mut scale_to = None;
     let mut max_pages = None;
@@ -174,6 +177,10 @@ fn parse_args() -> Opts {
         match a.as_str() {
             "-f" => first = Some(num(&value(&mut args, "-f"), "-f")),
             "-l" => last = Some(num(&value(&mut args, "-l"), "-l")),
+            "-pages" => {
+                pages =
+                    Some(parse_pages(&value(&mut args, "-pages")).unwrap_or_else(|e| usage_err(&e)))
+            }
             "-r" => dpi = num(&value(&mut args, "-r"), "-r"),
             "-scale-to" => scale_to = Some(num(&value(&mut args, "-scale-to"), "-scale-to")),
             "-max-pages" => max_pages = Some(num(&value(&mut args, "-max-pages"), "-max-pages")),
@@ -226,6 +233,9 @@ fn parse_args() -> Opts {
     if png && jpeg {
         usage_err("-png and -jpeg are exclusive");
     }
+    if pages.is_some() && (first.is_some() || last.is_some()) {
+        usage_err("-pages and -f/-l are exclusive");
+    }
     if jpegopt.is_some() && !jpeg {
         eprintln!("Warning: -jpegopt only valid with jpeg output.");
     }
@@ -245,6 +255,7 @@ fn parse_args() -> Opts {
     Opts {
         first,
         last,
+        pages,
         dpi,
         scale_to,
         max_pages,
@@ -645,22 +656,33 @@ fn main() {
     };
 
     let n_pages = doc.pages().len() as u32;
-    let (first, last) = match page_range(n_pages, opts.first, opts.last, opts.max_pages) {
-        Ok(r) => r,
-        Err((first, last)) => {
-            eprintln!("Error: wrong page range given: the first page ({first}) can not be after the last page ({last})");
-            exit(EXIT_OTHER);
+    let mut pages: Vec<u32> = match &opts.pages {
+        Some(ranges) => {
+            if ranges.last().is_some_and(|r| r.1 > n_pages) {
+                eprintln!("Warning: -pages names pages after the last page ({n_pages}).");
+            }
+            let pages = select_pages(n_pages, ranges, opts.max_pages);
+            if pages.is_empty() {
+                eprintln!("Error: -pages names no page of this document ({n_pages} pages)");
+                exit(EXIT_OTHER);
+            }
+            pages
         }
+        None => match page_range(n_pages, opts.first, opts.last, opts.max_pages) {
+            Ok((first, last)) => (first..=last).collect(),
+            Err((first, last)) => {
+                eprintln!("Error: wrong page range given: the first page ({first}) can not be after the last page ({last})");
+                exit(EXIT_OTHER);
+            }
+        },
     };
-    let last = if opts.singlefile && last > first {
+    if opts.singlefile && pages.len() > 1 {
         eprintln!(
             "Warning: Single file will write only the first of the {} pages.",
-            last - first + 1
+            pages.len()
         );
-        first
-    } else {
-        last
-    };
+        pages.truncate(1);
+    }
     let ext = match (opts.png, opts.jpeg.is_some(), opts.gray) {
         (true, _, _) => "png",
         (_, true, _) => "jpg",
@@ -680,7 +702,7 @@ fn main() {
 
     // like pdftoppm: skip bad pages; nonzero exit only if nothing rendered, or -strict
     let (mut failed, mut ok, mut oom) = (0u32, 0u32, 0u32);
-    for pg in first..=last {
+    for pg in pages {
         CURRENT_PAGE.store(pg, Ordering::SeqCst);
         let out = opts
             .root
@@ -801,6 +823,44 @@ fn out_name(root: &str, pg: u32, n_pages: u32, ext: &str, singlefile: bool) -> S
 }
 
 // clamp like pdftoppm: -f below 1 is 1, -l past the end is the end
+/// `-pages`: `N` and `N-M` items, from 1, comma-separated; returned sorted and merged.
+fn parse_pages(s: &str) -> Result<Vec<(u32, u32)>, String> {
+    let bad = |item: &str| format!("-pages: bad page or range '{item}' (use N or N-M, from 1)");
+    // u32::from_str would take a leading '+'
+    let page = |v: &str| {
+        v.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| v.parse::<u32>().ok())
+            .flatten()
+    };
+    let mut ranges = Vec::new();
+    for item in s.split(',') {
+        let (a, b) = item.split_once('-').unwrap_or((item, item));
+        match (page(a), page(b)) {
+            (Some(a), Some(b)) if a >= 1 && a <= b => ranges.push((a, b)),
+            _ => return Err(bad(item)),
+        }
+    }
+    ranges.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::new();
+    for (a, b) in ranges {
+        match merged.last_mut() {
+            Some(last) if a <= last.1.saturating_add(1) => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    Ok(merged)
+}
+
+/// The pages of `ranges` that the document has, ascending, cut to `max_pages`.
+fn select_pages(n_pages: u32, ranges: &[(u32, u32)], max_pages: Option<u32>) -> Vec<u32> {
+    ranges
+        .iter()
+        .flat_map(|&(a, b)| a..=b.min(n_pages))
+        .take(max_pages.map_or(usize::MAX, |m| m as usize))
+        .collect()
+}
+
 fn page_range(
     n_pages: u32,
     first: Option<u32>,
@@ -1017,6 +1077,7 @@ mod tests {
         Opts {
             first: None,
             last: None,
+            pages: None,
             dpi,
             scale_to,
             max_pages: None,
@@ -1040,6 +1101,46 @@ mod tests {
 
     fn size(r: Result<(i32, i32, f32, bool), String>) -> Result<(i32, i32, bool), String> {
         r.map(|(w, h, _, d)| (w, h, d))
+    }
+
+    #[test]
+    fn pages_list_parses_sorts_and_merges() {
+        assert_eq!(parse_pages("3"), Ok(vec![(3, 3)]));
+        assert_eq!(parse_pages("3,7,12-40"), Ok(vec![(3, 3), (7, 7), (12, 40)]));
+        assert_eq!(parse_pages("12-40,3,7"), Ok(vec![(3, 3), (7, 7), (12, 40)]));
+        assert_eq!(parse_pages("5-9,1-5,10,3"), Ok(vec![(1, 10)]));
+        assert_eq!(parse_pages("2,2,2"), Ok(vec![(2, 2)]));
+        assert_eq!(parse_pages("1-4294967295,7"), Ok(vec![(1, u32::MAX)]));
+        for bad in [
+            "",
+            "0",
+            "0-3",
+            "5-3",
+            "a",
+            "3-",
+            "-3",
+            "3,,4",
+            "3, 4",
+            "+3",
+            "1-2-3",
+            "4294967296",
+        ] {
+            assert!(parse_pages(bad).is_err(), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn pages_list_is_cut_to_the_document_and_max_pages() {
+        let ranges = parse_pages("3,7,10-40").unwrap();
+        assert_eq!(select_pages(12, &ranges, None), vec![3, 7, 10, 11, 12]);
+        assert_eq!(select_pages(12, &ranges, Some(3)), vec![3, 7, 10]);
+        assert_eq!(select_pages(5, &ranges, None), vec![3]);
+        assert_eq!(select_pages(2, &ranges, None), Vec::<u32>::new());
+        assert_eq!(select_pages(0, &ranges, None), Vec::<u32>::new());
+        assert_eq!(
+            select_pages(3, &parse_pages("1-4294967295").unwrap(), None),
+            vec![1, 2, 3]
+        );
     }
 
     #[test]
