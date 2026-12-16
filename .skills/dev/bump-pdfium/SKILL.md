@@ -31,8 +31,8 @@ Steps 4 and 5 stay with a person, as does any pdfium-render change.
    `pdfium-mac-arm64.tgz`, and `pdfium-win-x64.tgz` for that tag; record each
    SHA-256.
 3. Update, all together:
-   - `.github/workflows/ci.yml` and `release.yml`: `PDFIUM_RELEASE` and all
-     four matrix `sha256` values.
+   - `pdfium.pin`: the tag and all four `sha256` lines (both workflows read
+     it).
    - `README.md` "libpdfium": the pinned version and the curl URL.
    - `CHANGES.md`: new pdfium version (and `VERSION` file's MAJOR.MINOR.BUILD).
    - `Cargo.toml` pins if pdfium-render or image change; run `cargo update -p`.

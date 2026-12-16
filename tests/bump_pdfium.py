@@ -12,8 +12,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Move the pinned pdfium-binaries release: the tag and four checksums in both
-workflows, the README, and a CHANGES line. Nothing downloaded is run.
+"""Move the pinned pdfium-binaries release: the tag and four checksums in
+pdfium.pin, the README, and a CHANGES line. Nothing downloaded is run.
 
     tests/bump_pdfium.py [chromium/NNNN]     (default: the latest release)
 
@@ -30,7 +30,7 @@ import urllib.request
 
 REPO = "bblanchon/pdfium-binaries"
 PLATFORMS = ["linux-x64", "linux-arm64", "win-x64", "mac-arm64"]
-WORKFLOWS = [".github/workflows/ci.yml", ".github/workflows/release.yml"]
+PIN = "pdfium.pin"
 TAG = re.compile(r"chromium/\d+")
 
 
@@ -69,7 +69,8 @@ def changes(text, line):
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     os.chdir(root)
-    current = re.search(r"PDFIUM_RELEASE: (chromium/\d+)", open(WORKFLOWS[0]).read()).group(1)
+    pin = open(PIN).read()
+    current = re.search(r"^tag (chromium/\d+)$", pin, re.M).group(1)
     wanted = sys.argv[1] if len(sys.argv) > 1 else "latest"
     path = "latest" if wanted == "latest" else f"tags/{wanted}"
     release = json.loads(get(f"https://api.github.com/repos/{REPO}/releases/{path}"))
@@ -96,17 +97,15 @@ def main():
                 sys.exit(f"unexpected VERSION {version!r}")
 
     out = {}
-    for wf in WORKFLOWS:
-        text = open(wf).read()
-        text = sub_once(r"PDFIUM_RELEASE: chromium/\d+", f"PDFIUM_RELEASE: {tag}", text, f"pin in {wf}")
-        for plat in PLATFORMS:
-            text = sub_once(
-                rf"(pdfium: {plat}\n(?: +(?!sha256:)\w+: .*\n)* +sha256: )[0-9a-f]{{64}}",
-                rf"\g<1>{sums[plat]}",
-                text,
-                f"{plat} checksum in {wf}",
-            )
-        out[wf] = text
+    pin = sub_once(r"(?m)^tag chromium/\d+$", f"tag {tag}", pin, "tag in pdfium.pin")
+    for plat in PLATFORMS:
+        pin = sub_once(
+            rf"(?m)^sha256 [0-9a-f]{{64}} pdfium-{plat}\.tgz$",
+            f"sha256 {sums[plat]} pdfium-{plat}.tgz",
+            pin,
+            f"{plat} checksum in pdfium.pin",
+        )
+    out[PIN] = pin
     readme = open("README.md").read()
     if current not in readme:
         sys.exit("README.md does not name the current pin")
