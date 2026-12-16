@@ -16,15 +16,15 @@
 
 use std::env;
 use std::path::{Path, PathBuf};
-use std::process::exit;
+use std::process::{exit, Command, Stdio};
 #[cfg(target_os = "linux")]
 use std::sync::atomic::AtomicU64;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{BufWriter, Read, Write};
 
 use image::DynamicImage;
 use pdfium_render::prelude::*;
@@ -35,6 +35,9 @@ const EXIT_OPEN_OUTPUT: i32 = 2;
 const EXIT_MEMORY: i32 = 4; // ours: -max-memory was hit
 const EXIT_TIME: i32 = 5; // ours: -max-time was hit
 const EXIT_OTHER: i32 = 99;
+// a -j worker to its supervisor only: pages failed, and whether any rendered
+const WORKER_SOME_FAILED: i32 = 10;
+const WORKER_ALL_FAILED: i32 = 11;
 
 const USAGE: &str = "\
 Usage: pdfiumtoppm [options] <PDF-file> [<image-root>]
@@ -48,8 +51,11 @@ Usage: pdfiumtoppm [options] <PDF-file> [<image-root>]
   -max-memory <int>  : memory limit in MiB (RLIMIT_AS on Linux, a Job Object on
                        Windows; unsupported elsewhere); exit 4 if hit (default:
                        4096 or half of RAM, whichever is lower; 0 disables; on
-                       Linux a crash far below the limit exits 99 instead)
+                       Linux a crash far below the limit exits 99 instead);
+                       with -j, for each process
   -max-time <fp>     : wall-clock limit in seconds for the whole run; exit 5 if hit
+  -j <int>           : render with up to this many processes, never more than
+                       there are pages (default 1; needs <image-root>)
   -png               : generate a PNG file (default is PPM)
   -png-compress <int>: PNG zlib level 0-9 (default 1; pdftoppm uses 6)
   -jpeg              : generate a JPEG file
@@ -94,6 +100,11 @@ struct Opts {
     manifest: Option<PathBuf>,
     root: Option<String>, // None = stdout
     singlefile: bool,
+    jobs: u32,
+    // internal, set by a -j supervisor: (i, n) = every nth selected page from the ith
+    worker: Option<(u32, u32)>,
+    // internal: seconds of -max-time the supervisor had used when it started this worker
+    elapsed: f64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -162,6 +173,9 @@ fn parse_args() -> Opts {
     let mut opw = None;
     let mut upw = None;
     let mut pdfium_dir = None;
+    let mut jobs: u32 = 1;
+    let mut worker = None;
+    let mut elapsed: f64 = 0.0;
     let mut positional: Vec<String> = Vec::new();
 
     fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> String {
@@ -206,6 +220,18 @@ fn parse_args() -> Opts {
             "-opw" => opw = Some(value(&mut args, "-opw")),
             "-upw" => upw = Some(value(&mut args, "-upw")),
             "-pdfium" => pdfium_dir = Some(PathBuf::from(value(&mut args, "-pdfium"))),
+            "-j" => jobs = num(&value(&mut args, "-j"), "-j"),
+            "-worker" => {
+                let v = value(&mut args, "-worker");
+                worker = v
+                    .split_once('/')
+                    .and_then(|(i, n)| Some((i.parse().ok()?, n.parse().ok()?)))
+                    .filter(|(i, n)| i < n);
+                if worker.is_none() {
+                    usage_err(&format!("bad value for -worker: {v}"));
+                }
+            }
+            "-elapsed" => elapsed = num(&value(&mut args, "-elapsed"), "-elapsed"),
             "-v" => {
                 println!("pdfiumtoppm version {}", env!("CARGO_PKG_VERSION"));
                 exit(0);
@@ -235,6 +261,12 @@ fn parse_args() -> Opts {
     }
     if pages.is_some() && (first.is_some() || last.is_some()) {
         usage_err("-pages and -f/-l are exclusive");
+    }
+    if jobs == 0 {
+        usage_err("-j must be positive");
+    }
+    if jobs > 1 && positional.len() < 2 {
+        usage_err("-j needs <image-root>: several processes cannot share stdout");
     }
     if jpegopt.is_some() && !jpeg {
         eprintln!("Warning: -jpegopt only valid with jpeg output.");
@@ -274,6 +306,9 @@ fn parse_args() -> Opts {
         manifest,
         root,
         singlefile,
+        jobs,
+        worker,
+        elapsed,
     }
 }
 
@@ -354,15 +389,17 @@ fn physical_memory() -> Option<u64> {
 fn limit_memory(mib: u64) {
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_JOB_MEMORY,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_PROCESS_MEMORY,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // SAFETY: plain Win32 calls on valid arguments; the job handle lives as long as the process
     unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
-        info.JobMemoryLimit = mib.saturating_mul(1 << 20) as usize;
+        // per process, not per job: -j workers start inside this job
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        info.ProcessMemoryLimit = mib.saturating_mul(1 << 20) as usize;
         if job.is_null()
             || SetInformationJobObject(
                 job,
@@ -509,6 +546,7 @@ fn limit_memory(mib: u64) {
 static CURRENT_PAGE: AtomicU32 = AtomicU32::new(0);
 static CURRENT_PART: Mutex<Option<String>> = Mutex::new(None);
 static MANIFEST: Mutex<Option<File>> = Mutex::new(None);
+static SUPERVISING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct PageRecord<'a> {
@@ -571,9 +609,14 @@ fn record(r: &PageRecord) {
 }
 
 // pdfium cannot abort a render, so the only way out of a stuck page is ending the process
-fn start_watchdog(secs: f64) {
+fn start_watchdog(secs: f64, elapsed: f64) {
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs_f64(secs));
+        let left = (secs - elapsed).max(0.0);
+        std::thread::sleep(Duration::try_from_secs_f64(left).unwrap_or(Duration::ZERO));
+        // the workers were told the time already used and report their own pages
+        if SUPERVISING.load(Ordering::SeqCst) {
+            return;
+        }
         let part = CURRENT_PART.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = part.as_deref() {
             let _ = std::fs::remove_file(p);
@@ -611,10 +654,95 @@ fn hard_exit(code: i32) -> ! {
     exit(code)
 }
 
+// the supervisor holds a worker's stdin open and never writes: EOF means it is gone
+fn exit_with_supervisor() {
+    std::thread::spawn(|| {
+        let mut buf = [0u8; 64];
+        loop {
+            match std::io::stdin().read(&mut buf) {
+                Ok(n) if n > 0 => {}
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                _ => break,
+            }
+        }
+        let part = CURRENT_PART.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = part.as_deref() {
+            let _ = std::fs::remove_file(p);
+        }
+        eprintln!("Error: the supervising process is gone");
+        hard_exit(EXIT_OTHER);
+    });
+}
+
+/// The run's exit code from its workers' (`None`: killed by a signal).
+fn merge_exit(codes: &[Option<i32>], strict: bool) -> i32 {
+    let has = |c: i32| codes.contains(&Some(c));
+    for c in [EXIT_TIME, EXIT_MEMORY, EXIT_OPEN_OUTPUT] {
+        if has(c) {
+            return c;
+        }
+    }
+    let known = [0, WORKER_SOME_FAILED, WORKER_ALL_FAILED];
+    if codes.iter().any(|c| !c.is_some_and(|c| known.contains(&c))) {
+        return EXIT_OTHER;
+    }
+    let failed = has(WORKER_SOME_FAILED) || has(WORKER_ALL_FAILED);
+    let ok = has(0) || has(WORKER_SOME_FAILED);
+    if failed && (!ok || strict) {
+        EXIT_OTHER
+    } else {
+        0
+    }
+}
+
+// processes, not threads: PDFium is not thread-safe
+fn supervise(jobs: u32, opts: &Opts, started: Instant) -> i32 {
+    SUPERVISING.store(true, Ordering::SeqCst);
+    let exe = env::current_exe().unwrap_or_else(|e| {
+        eprintln!("Error: -j: could not find this executable: {e}");
+        exit(EXIT_OTHER);
+    });
+    let mut workers = Vec::new();
+    // kept apart from the Child: wait() would close it
+    let mut stdins = Vec::new();
+    for i in 0..jobs {
+        let mut cmd = Command::new(&exe);
+        // later flags win, so the worker's are appended to ours
+        cmd.args(env::args_os().skip(1))
+            .arg("-worker")
+            .arg(format!("{i}/{jobs}"))
+            .stdin(Stdio::piped());
+        if opts.max_time.is_some() {
+            cmd.arg("-elapsed")
+                .arg(started.elapsed().as_secs_f64().to_string());
+        }
+        match cmd.spawn() {
+            Ok(mut c) => {
+                stdins.push(c.stdin.take());
+                workers.push(c);
+            }
+            Err(e) => {
+                eprintln!("Error: -j: could not start a worker: {e}");
+                // closing their stdin ends the ones already started
+                exit(EXIT_OTHER);
+            }
+        }
+    }
+    let codes: Vec<Option<i32>> = workers
+        .iter_mut()
+        .map(|c| c.wait().ok().and_then(|s| s.code()))
+        .collect();
+    merge_exit(&codes, opts.strict)
+}
+
 fn main() {
+    let started = Instant::now();
     let mut opts = parse_args();
+    if opts.worker.is_some() {
+        exit_with_supervisor();
+    }
     if let Some(t) = opts.max_time {
-        start_watchdog(t);
+        start_watchdog(t, opts.elapsed);
     }
     opts.max_memory = resolve_max_memory(opts.max_memory, physical_memory());
     if let Some(m) = opts.max_memory {
@@ -658,7 +786,7 @@ fn main() {
     let n_pages = doc.pages().len() as u32;
     let mut pages: Vec<u32> = match &opts.pages {
         Some(ranges) => {
-            if ranges.last().is_some_and(|r| r.1 > n_pages) {
+            if opts.worker.is_none() && ranges.last().is_some_and(|r| r.1 > n_pages) {
                 eprintln!("Warning: -pages names pages after the last page ({n_pages}).");
             }
             let pages = select_pages(n_pages, ranges, opts.max_pages);
@@ -691,11 +819,33 @@ fn main() {
     };
 
     if let Some(p) = &opts.manifest {
-        match File::create(p) {
+        // workers append to the file their supervisor created
+        let f = match opts.worker {
+            Some(_) => OpenOptions::new().append(true).open(p),
+            None => File::create(p),
+        };
+        match f {
             Ok(f) => *MANIFEST.lock().unwrap() = Some(f),
             Err(e) => {
                 eprintln!("Error: could not write {}: {e}", p.display());
                 exit(EXIT_OPEN_OUTPUT);
+            }
+        }
+    }
+
+    match opts.worker {
+        Some((i, n)) => {
+            pages = pages
+                .into_iter()
+                .skip(i as usize)
+                .step_by(n as usize)
+                .collect()
+        }
+        None => {
+            let jobs = opts.jobs.min(pages.len() as u32);
+            if jobs > 1 {
+                drop(doc);
+                exit(supervise(jobs, &opts, started));
             }
         }
     }
@@ -764,6 +914,13 @@ fn main() {
     }
     if failed > 0 {
         eprintln!("Error: {failed} page(s) failed to render");
+        if opts.worker.is_some() {
+            exit(if ok == 0 {
+                WORKER_ALL_FAILED
+            } else {
+                WORKER_SOME_FAILED
+            });
+        }
         if ok == 0 || opts.strict {
             exit(EXIT_OTHER);
         }
@@ -1096,7 +1253,33 @@ mod tests {
             manifest: None,
             root: None,
             singlefile: false,
+            jobs: 1,
+            worker: None,
+            elapsed: 0.0,
         }
+    }
+
+    #[test]
+    fn workers_exit_codes_merge_like_one_process() {
+        let (ok, some, all) = (Some(0), Some(WORKER_SOME_FAILED), Some(WORKER_ALL_FAILED));
+        assert_eq!(merge_exit(&[ok, ok], false), 0);
+        assert_eq!(merge_exit(&[ok, all], false), 0);
+        assert_eq!(merge_exit(&[ok, all], true), EXIT_OTHER);
+        assert_eq!(merge_exit(&[some, all], false), 0);
+        assert_eq!(merge_exit(&[some, ok], true), EXIT_OTHER);
+        assert_eq!(merge_exit(&[all, all], false), EXIT_OTHER);
+        assert_eq!(merge_exit(&[ok, Some(EXIT_MEMORY)], false), EXIT_MEMORY);
+        assert_eq!(
+            merge_exit(&[Some(EXIT_MEMORY), Some(EXIT_TIME), all], false),
+            EXIT_TIME
+        );
+        assert_eq!(
+            merge_exit(&[ok, Some(EXIT_OPEN_OUTPUT), Some(EXIT_OTHER)], false),
+            EXIT_OPEN_OUTPUT
+        );
+        assert_eq!(merge_exit(&[ok, Some(EXIT_OTHER)], false), EXIT_OTHER);
+        assert_eq!(merge_exit(&[ok, Some(EXIT_OPEN_PDF)], false), EXIT_OTHER);
+        assert_eq!(merge_exit(&[ok, None], false), EXIT_OTHER);
     }
 
     fn size(r: Result<(i32, i32, f32, bool), String>) -> Result<(i32, i32, bool), String> {

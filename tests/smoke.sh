@@ -86,6 +86,22 @@ p_pages=("$W"/p-*.ppm)
 [ "${#p_pages[@]}" = 12 ] || fail "expected 12 ppm files"
 [ "$(head -c 2 "$W/p-01.ppm")" = P6 ] || fail "expected P6"
 
+# -j: the same files as one process, one manifest line per page
+"$B" -r 72 -j 3 -manifest "$W/j3.jsonl" "$T/twelve.pdf" "$W/j3"
+for f in "$W"/p-*.ppm; do
+  cmp -s "$f" "$W/j3-${f##*/p-}" || fail "-j 3 should write the same ${f##*/}"
+done
+[ "$(grep -o '"page":[0-9]*' "$W/j3.jsonl" | cut -d: -f2 | sort -n | tr '\n' ' ')" = "1 2 3 4 5 6 7 8 9 10 11 12 " ] || fail "-j manifest should have each page once"
+[ "$(grep -c '"status":"ok"' "$W/j3.jsonl")" = 12 ] || fail "-j manifest should have whole lines"
+"$B" -r 72 -j 8 -pages 2,5,9-10 "$T/twelve.pdf" "$W/j8"
+[ "$(ls "$W"/j8-*.ppm | tr '\n' ' ')" = "$W/j8-02.ppm $W/j8-05.ppm $W/j8-09.ppm $W/j8-10.ppm " ] || fail "-j with -pages"
+for bad in "-j 0" "-j x"; do
+  "$B" $bad "$T/twelve.pdf" "$W/x" 2>/dev/null && rc=0 || rc=$?
+  [ "$rc" = 99 ] || fail "'$bad' should exit 99 (got $rc)"
+done
+"$B" -r 72 -j 2 "$T/twelve.pdf" >/dev/null 2>&1 && rc=0 || rc=$?
+[ "$rc" = 99 ] || fail "-j to stdout should exit 99 (got $rc)"
+
 "$B" -r 72 -gray "$T/twelve.pdf" "$W/g"
 [ "$(head -c 2 "$W/g-01.pgm")" = P5 ] || fail "expected P5"
 
@@ -153,6 +169,12 @@ grep -q "^{\"page\":1,\"status\":\"ok\",.*\"bytes\":$(file_size "$W/dm-1.ppm"),"
 [ "$rc" = 99 ] || fail "-strict with a bad page should exit 99 (got $rc)"
 [ -f "$W/ds-1.ppm" ] && [ -f "$W/ds-3.ppm" ] || fail "-strict should still render the good pages"
 "$B" -r 72 -strict -f 1 -l 1 "$T/degenerate.pdf" "$W/ds1" || fail "-strict with no bad page should exit 0"
+# -j 2: one worker has only the bad page; the run's exit code is still the whole run's
+"$B" -r 72 -j 2 "$T/degenerate.pdf" "$W/dj" 2>/dev/null && rc=0 || rc=$?
+[ "$rc" = 0 ] || fail "-j: bad page should not fail the run (exit $rc)"
+[ -f "$W/dj-1.ppm" ] && [ ! -f "$W/dj-2.ppm" ] && [ -f "$W/dj-3.ppm" ] || fail "-j: expected pages 1 and 3 only"
+"$B" -r 72 -j 2 -strict "$T/degenerate.pdf" "$W/djs" 2>/dev/null && rc=0 || rc=$?
+[ "$rc" = 99 ] || fail "-j -strict with a bad page should exit 99 (got $rc)"
 "$B" -r nan "$T/twelve.pdf" "$W/x" 2>/dev/null && rc=0 || rc=$?
 [ "$rc" = 99 ] || fail "-r nan should be rejected"
 for bad in "-f 20" "-f 5 -l 3" "-max-pages 0" "-scale-to 0" "-max-pixels 0" "-max-memory -1"; do

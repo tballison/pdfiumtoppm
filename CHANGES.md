@@ -23,6 +23,15 @@ New, ours:
 - `-pages <list>`: pages and ranges in one call, such as `3,7,12-40`. Pages are
   rendered in ascending order, each once; pages the document does not have are
   skipped with a warning. Not with `-f`/`-l`.
+- `-j <int>`: render with up to that many processes, never more than there are
+  pages. Same files as one process;
+  `-manifest` lines come in completion order, `-max-memory` is per process,
+  `-max-time` is for the whole run.
+
+Changed:
+
+- Windows: `-max-memory` is now a per-process limit on the Job Object, not a
+  limit on the job, so each `-j` process gets its own.
 
 ## 0.3.0
 
