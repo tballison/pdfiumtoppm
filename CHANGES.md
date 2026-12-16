@@ -32,6 +32,7 @@ Changed:
 
 - Windows: `-max-memory` is now a per-process limit on the Job Object, not a
   limit on the job, so each `-j` process gets its own.
+- pdfium-binaries `chromium/8206` (PDFium 161.0.8206.0).
 
 ## 0.3.0
 
