@@ -41,5 +41,5 @@ and tag back to the human — never commit, tag, or push.
 Automated by `release.yml`: notes from `CHANGES.md`, the tag/`Cargo.toml`
 version guard, all four platform builds, smoke on each, packaging
 (`.tar.gz` on Linux, `.zip` on macOS/Windows), checksums, and upload.
-Dependabot covers cargo and github-actions monthly; pdfium pins are not
-automated (see the `bump-pdfium` skill).
+Dependabot covers cargo and github-actions monthly; the `bump-pdfium` workflow
+opens the pdfium pin's pull request weekly (see the `bump-pdfium` skill).

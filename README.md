@@ -62,7 +62,7 @@ pdfiumtoppm [options] <PDF-file> [<image-root>]
   -opw <string>       owner password
   -upw <string>       user password
   -pdfium <path>      directory containing the pdfium library
-  -v                  print version
+  -v                  print version, and the pdfium library found
   -h                  print usage
 ```
 
@@ -83,9 +83,10 @@ more processes than there are pages. What changes:
   as `timeout`.
 - The exit code is the one a single process would give for the same pages; if
   the processes disagree, 5 wins over 4, then 2, then 99.
-- If one process dies mid-run (a PDFium crash), its remaining pages, every Nth
-  of the selection, are not rendered and the run exits 99; the others finish.
-  The manifest says which pages were written.
+- If a process dies on a page (a PDFium crash), that page is lost and recorded
+  in the manifest as `crashed`; a new process renders the rest of its share,
+  and the run exits 99 (or 4, if it looked like memory). Without `-j` the
+  same crash ends the run at that page.
 - Ending the first process ends the others.
 
 Output: `<image-root>-<N>.<ext>`, where `N` is the PDF page number
@@ -116,8 +117,9 @@ leaves every earlier record:
 {"page":3,"status":"timeout"}
 ```
 
-`status` is `ok`, `failed`, `memory` (over `-max-memory`), or `timeout` (the
-page in progress when `-max-time` hit). `dpi` is the effective resolution after
+`status` is `ok`, `failed`, `memory` (over `-max-memory`), `timeout` (the
+page in progress when `-max-time` hit), or, with `-j`, `crashed` (the page a
+process died on). `dpi` is the effective resolution after
 `-scale-to`/`-max-pixels`; `downscaled` says `-max-pixels` shrank the page.
 `file` is absent for stdout. `bytes` and the size fields appear only for `ok`;
 `ms` covers render and encode. Fields may be added; existing ones keep their
@@ -183,8 +185,8 @@ Release archives contain `pdfiumtoppm` and a matching pdfium library; keep
 them together:
 
 ```sh
-tar xzf pdfiumtoppm-v0.3.0-linux-x64.tar.gz
-sudo mv pdfiumtoppm-v0.3.0-linux-x64 /opt/pdfiumtoppm
+tar xzf pdfiumtoppm-v0.4.0-linux-x64.tar.gz
+sudo mv pdfiumtoppm-v0.4.0-linux-x64 /opt/pdfiumtoppm
 sudo ln -s /opt/pdfiumtoppm/pdfiumtoppm /usr/local/bin/pdfiumtoppm
 ```
 
@@ -196,7 +198,7 @@ after a browser download, clear the quarantine flag before the first run, or
 Gatekeeper blocks both files:
 
 ```sh
-xattr -dr com.apple.quarantine pdfiumtoppm-v0.3.0-mac-arm64
+xattr -dr com.apple.quarantine pdfiumtoppm-v0.4.0-mac-arm64
 ```
 
 ### macOS and untrusted PDFs
@@ -215,21 +217,21 @@ release, extract it into an otherwise empty directory, and add this
 
 ```dockerfile
 FROM ubuntu:24.04
-COPY pdfiumtoppm-v0.3.0-linux-arm64 /opt/pdfiumtoppm
+COPY pdfiumtoppm-v0.4.0-linux-arm64 /opt/pdfiumtoppm
 ENTRYPOINT ["/opt/pdfiumtoppm/pdfiumtoppm"]
 ```
 
 Build and run it locally:
 
 ```sh
-docker build --platform linux/arm64 -t pdfiumtoppm:0.3.0 .
+docker build --platform linux/arm64 -t pdfiumtoppm:0.4.0 .
 mkdir -p input output
 docker run --rm --platform linux/arm64 \
   --memory=3g --memory-swap=3g --pids-limit=64 \
   --network=none --read-only --cap-drop=ALL \
   --security-opt=no-new-privileges \
   -v "$PWD/input:/input:ro" -v "$PWD/output:/output" \
-  pdfiumtoppm:0.3.0 \
+  pdfiumtoppm:0.4.0 \
   -max-memory 2048 -max-pixels 12000000 -png \
   /input/document.pdf /output/page
 ```
@@ -253,6 +255,20 @@ the system library path. On failure the error lists every location tried.
 mkdir -p pdfium && curl -sL https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8206/pdfium-linux-x64.tgz | tar xz -C pdfium
 PDFIUM_PATH=pdfium/lib pdfiumtoppm -png -r 300 -scale-to 4096 -gray in.pdf out
 ```
+
+`-v` prints the library that would be loaded and its version:
+
+```
+pdfiumtoppm version 0.4.0
+pdfium library: /opt/pdfiumtoppm/libpdfium.so
+pdfium version: 161.0.8206.0 (as /opt/pdfiumtoppm/licenses/pdfium-VERSION says)
+```
+
+PDFium has no version call and the library does not carry its version, so the
+number comes from the `VERSION` file its archive ships: `licenses/pdfium-VERSION`
+or `VERSION` beside the library (our archives), or `VERSION` one directory up
+(a pdfium-binaries archive extracted as is). Swap the library without its file
+and the version shown is the file's, or `unknown`.
 
 Tested and pinned (CI, release archives) to
 [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries/releases)

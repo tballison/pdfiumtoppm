@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 
 use image::DynamicImage;
 use pdfium_render::prelude::*;
@@ -69,7 +69,7 @@ Usage: pdfiumtoppm [options] <PDF-file> [<image-root>]
   -opw <string>      : owner password (for encrypted files)
   -upw <string>      : user password (for encrypted files)
   -pdfium <path>     : directory containing the pdfium library
-  -v                 : print version info
+  -v                 : print version info, and the pdfium library found
   -h                 : print usage information
 Environment:
   PDFIUM_PATH        : directory containing the pdfium library
@@ -105,6 +105,10 @@ struct Opts {
     worker: Option<(u32, u32)>,
     // internal: seconds of -max-time the supervisor had used when it started this worker
     elapsed: f64,
+    // internal: a restarted worker skips its pages up to the one its predecessor died on
+    after: Option<u32>,
+    // internal, for the tests: abort before this page
+    crash_page: Option<u32>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -176,6 +180,9 @@ fn parse_args() -> Opts {
     let mut jobs: u32 = 1;
     let mut worker = None;
     let mut elapsed: f64 = 0.0;
+    let mut after = None;
+    let mut crash_page = None;
+    let mut version = false;
     let mut positional: Vec<String> = Vec::new();
 
     fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> String {
@@ -232,10 +239,14 @@ fn parse_args() -> Opts {
                 }
             }
             "-elapsed" => elapsed = num(&value(&mut args, "-elapsed"), "-elapsed"),
-            "-v" => {
-                println!("pdfiumtoppm version {}", env!("CARGO_PKG_VERSION"));
-                exit(0);
+            "-after" => after = Some(num(&value(&mut args, "-after"), "-after")),
+            "-test-crash-page" => {
+                crash_page = Some(num(
+                    &value(&mut args, "-test-crash-page"),
+                    "-test-crash-page",
+                ))
             }
+            "-v" => version = true,
             "-h" | "-help" | "--help" | "-?" => {
                 println!("pdfiumtoppm version {}\n{USAGE}", env!("CARGO_PKG_VERSION"));
                 exit(0);
@@ -243,6 +254,10 @@ fn parse_args() -> Opts {
             s if s.starts_with('-') && s.len() > 1 => usage_err(&format!("unsupported option {s}")),
             _ => positional.push(a),
         }
+    }
+    if version {
+        print_version(pdfium_dir.as_deref());
+        exit(0);
     }
     if !(1..=2).contains(&positional.len()) {
         usage_err("expected <PDF-file> [<image-root>]");
@@ -309,19 +324,19 @@ fn parse_args() -> Opts {
         jobs,
         worker,
         elapsed,
+        after,
+        crash_page,
     }
 }
 
-fn bind_pdfium(explicit: Option<&Path>) -> Pdfium {
+/// The binding and the library file it came from (`None`: the system library path).
+fn try_bind(explicit: Option<&Path>) -> Result<(Pdfium, Option<PathBuf>), String> {
     // explicit -pdfium must bind: no silent fallback to another library
     if let Some(d) = explicit {
         let lib = Pdfium::pdfium_platform_library_name_at_path(d);
         return match Pdfium::bind_to_library(&lib) {
-            Ok(b) => Pdfium::new(b),
-            Err(e) => {
-                eprintln!("Error: could not load {}: {e:?}", lib.display());
-                exit(EXIT_OTHER);
-            }
+            Ok(b) => Ok((Pdfium::new(b), Some(lib))),
+            Err(e) => Err(format!("could not load {}: {e:?}", lib.display())),
         };
     }
     let mut dirs: Vec<PathBuf> = Vec::new();
@@ -341,20 +356,78 @@ fn bind_pdfium(explicit: Option<&Path>) -> Pdfium {
     for d in &dirs {
         let lib = Pdfium::pdfium_platform_library_name_at_path(d);
         match Pdfium::bind_to_library(&lib) {
-            Ok(b) => return Pdfium::new(b),
+            Ok(b) => return Ok((Pdfium::new(b), Some(lib))),
             Err(e) => errors.push(format!("  {}: {e:?}", lib.display())),
         }
     }
     match Pdfium::bind_to_system_library() {
-        Ok(b) => Pdfium::new(b),
+        Ok(b) => Ok((Pdfium::new(b), None)),
         Err(e) => {
             errors.push(format!("  system library: {e:?}"));
-            eprintln!(
-                "Error: could not load the pdfium library:\n{}",
+            Err(format!(
+                "could not load the pdfium library:\n{}",
                 errors.join("\n")
-            );
+            ))
+        }
+    }
+}
+
+fn bind_pdfium(explicit: Option<&Path>) -> Pdfium {
+    match try_bind(explicit) {
+        Ok((pdfium, _)) => pdfium,
+        Err(e) => {
+            eprintln!("Error: {e}");
             exit(EXIT_OTHER);
         }
+    }
+}
+
+/// `MAJOR.MINOR.BUILD.PATCH` from a pdfium-binaries `VERSION` file.
+fn parse_pdfium_version(text: &str) -> Option<String> {
+    let field = |k: &str| {
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix(k)?.strip_prefix('='))
+            .filter(|v| !v.is_empty() && v.bytes().all(|c| c.is_ascii_digit()))
+    };
+    Some(format!(
+        "{}.{}.{}.{}",
+        field("MAJOR")?,
+        field("MINOR")?,
+        field("BUILD")?,
+        field("PATCH")?
+    ))
+}
+
+// pdfium has no version call and the library does not carry one: the file its archive ships
+// is the only source, by the library (our archives), or above lib/ (pdfium-binaries' own)
+fn pdfium_version(lib: &Path) -> Option<(String, PathBuf)> {
+    let dir = lib.parent()?;
+    [
+        dir.join("VERSION"),
+        dir.join("licenses").join("pdfium-VERSION"),
+        dir.join("..").join("VERSION"),
+    ]
+    .into_iter()
+    .find_map(|f| Some((parse_pdfium_version(&std::fs::read_to_string(&f).ok()?)?, f)))
+}
+
+fn print_version(explicit: Option<&Path>) {
+    println!("pdfiumtoppm version {}", env!("CARGO_PKG_VERSION"));
+    match try_bind(explicit) {
+        Ok((_, Some(lib))) => {
+            println!("pdfium library: {}", lib.display());
+            match pdfium_version(&lib) {
+                Some((v, f)) => println!(
+                    "pdfium version: {v} (as {} says)",
+                    f.canonicalize().unwrap_or(f).display()
+                ),
+                None => println!("pdfium version: unknown (no VERSION file by the library)"),
+            }
+        }
+        Ok((_, None)) => {
+            println!("pdfium library: on the system library path\npdfium version: unknown")
+        }
+        Err(e) => println!("pdfium library: none loaded\n{e}"),
     }
 }
 
@@ -695,43 +768,130 @@ fn merge_exit(codes: &[Option<i32>], strict: bool) -> i32 {
     }
 }
 
+/// For a worker that stopped early: the page it died on, and whether its share has more.
+fn died_on(
+    code: Option<i32>,
+    ended: bool,
+    last: Option<u32>,
+    share: &[u32],
+) -> Option<(u32, bool)> {
+    // a timeout or a failed write ends the whole run
+    if ended || matches!(code, Some(EXIT_TIME | EXIT_OPEN_OUTPUT)) {
+        return None;
+    }
+    // no page started: a restart would die the same way
+    let pg = last?;
+    Some((pg, share.last().is_some_and(|l| *l > pg)))
+}
+
+// one worker at a time over one share of the pages, restarted past a page that kills it
+fn run_share(
+    exe: &Path,
+    i: u32,
+    jobs: u32,
+    share: &[u32],
+    opts: &Opts,
+    started: Instant,
+    part_of: &(dyn Fn(u32) -> Option<String> + Sync),
+) -> Vec<Option<i32>> {
+    let mut codes = Vec::new();
+    let mut after: Option<u32> = None;
+    loop {
+        let mut cmd = Command::new(exe);
+        // later flags win, so the worker's are appended to ours
+        cmd.args(env::args_os().skip(1))
+            .arg("-worker")
+            .arg(format!("{i}/{jobs}"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if let Some(pg) = after {
+            cmd.arg("-after").arg(pg.to_string());
+        }
+        if opts.max_time.is_some() {
+            cmd.arg("-elapsed")
+                .arg(started.elapsed().as_secs_f64().to_string());
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("Error: -j: could not start a worker: {e}");
+                codes.push(None);
+                return codes;
+            }
+        };
+        // held open, never written: the worker exits when it closes; wait() would close it
+        let _stdin = child.stdin.take();
+        // the worker names each page before it starts it, then says "end"
+        let (mut last, mut ended) = (None, false);
+        if let Some(out) = child.stdout.take() {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                match line.parse() {
+                    Ok(pg) => last = Some(pg),
+                    Err(_) => ended |= line == "end",
+                }
+            }
+        }
+        let code = child.wait().ok().and_then(|s| s.code());
+        codes.push(code);
+        let Some((pg, more)) = died_on(code, ended, last, share) else {
+            return codes;
+        };
+        let msg = match code {
+            Some(c) => format!("the renderer process exited {c}"),
+            None => "the renderer process was killed by a signal".to_string(),
+        };
+        eprintln!("Error: page {pg}: {msg}");
+        if let Some(part) = part_of(pg) {
+            let _ = std::fs::remove_file(part);
+        }
+        record(&PageRecord {
+            page: pg,
+            status: if code == Some(EXIT_MEMORY) {
+                "memory"
+            } else {
+                "crashed"
+            },
+            error: Some(&msg),
+            ..Default::default()
+        });
+        if !more {
+            return codes;
+        }
+        after = Some(pg);
+    }
+}
+
 // processes, not threads: PDFium is not thread-safe
-fn supervise(jobs: u32, opts: &Opts, started: Instant) -> i32 {
+fn supervise(
+    jobs: u32,
+    pages: &[u32],
+    opts: &Opts,
+    started: Instant,
+    part_of: &(dyn Fn(u32) -> Option<String> + Sync),
+) -> i32 {
     SUPERVISING.store(true, Ordering::SeqCst);
     let exe = env::current_exe().unwrap_or_else(|e| {
         eprintln!("Error: -j: could not find this executable: {e}");
         exit(EXIT_OTHER);
     });
-    let mut workers = Vec::new();
-    // kept apart from the Child: wait() would close it
-    let mut stdins = Vec::new();
-    for i in 0..jobs {
-        let mut cmd = Command::new(&exe);
-        // later flags win, so the worker's are appended to ours
-        cmd.args(env::args_os().skip(1))
-            .arg("-worker")
-            .arg(format!("{i}/{jobs}"))
-            .stdin(Stdio::piped());
-        if opts.max_time.is_some() {
-            cmd.arg("-elapsed")
-                .arg(started.elapsed().as_secs_f64().to_string());
-        }
-        match cmd.spawn() {
-            Ok(mut c) => {
-                stdins.push(c.stdin.take());
-                workers.push(c);
-            }
-            Err(e) => {
-                eprintln!("Error: -j: could not start a worker: {e}");
-                // closing their stdin ends the ones already started
-                exit(EXIT_OTHER);
-            }
-        }
-    }
-    let codes: Vec<Option<i32>> = workers
-        .iter_mut()
-        .map(|c| c.wait().ok().and_then(|s| s.code()))
-        .collect();
+    let codes: Vec<Option<i32>> = std::thread::scope(|s| {
+        let shares: Vec<_> = (0..jobs)
+            .map(|i| {
+                let share: Vec<u32> = pages
+                    .iter()
+                    .copied()
+                    .skip(i as usize)
+                    .step_by(jobs as usize)
+                    .collect();
+                let exe = &exe;
+                s.spawn(move || run_share(exe, i, jobs, &share, opts, started, part_of))
+            })
+            .collect();
+        shares
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_else(|_| vec![None]))
+            .collect()
+    });
     merge_exit(&codes, opts.strict)
 }
 
@@ -822,7 +982,8 @@ fn main() {
         // workers append to the file their supervisor created
         let f = match opts.worker {
             Some(_) => OpenOptions::new().append(true).open(p),
-            None => File::create(p),
+            // truncated, then in append mode like the workers that share it
+            None => File::create(p).and_then(|_| OpenOptions::new().append(true).open(p)),
         };
         match f {
             Ok(f) => *MANIFEST.lock().unwrap() = Some(f),
@@ -839,13 +1000,18 @@ fn main() {
                 .into_iter()
                 .skip(i as usize)
                 .step_by(n as usize)
+                .filter(|pg| opts.after.is_none_or(|a| *pg > a))
                 .collect()
         }
         None => {
             let jobs = opts.jobs.min(pages.len() as u32);
             if jobs > 1 {
                 drop(doc);
-                exit(supervise(jobs, &opts, started));
+                let part_of = |pg| {
+                    let root = opts.root.as_deref()?;
+                    Some(out_name(root, pg, n_pages, ext, false) + ".part")
+                };
+                exit(supervise(jobs, &pages, &opts, started, &part_of));
             }
         }
     }
@@ -854,6 +1020,13 @@ fn main() {
     let (mut failed, mut ok, mut oom) = (0u32, 0u32, 0u32);
     for pg in pages {
         CURRENT_PAGE.store(pg, Ordering::SeqCst);
+        if opts.worker.is_some() {
+            // tells the supervisor which page to blame if this process dies
+            let _ = writeln!(std::io::stdout(), "{pg}");
+        }
+        if opts.crash_page == Some(pg) {
+            std::process::abort();
+        }
         let out = opts
             .root
             .as_deref()
@@ -907,6 +1080,9 @@ fn main() {
         }
         rec.ms = Some(start.elapsed().as_millis());
         record(&rec);
+    }
+    if opts.worker.is_some() {
+        let _ = writeln!(std::io::stdout(), "end");
     }
     if oom > 0 {
         eprintln!("Error: {oom} page(s) skipped for -max-memory");
@@ -979,7 +1155,6 @@ fn out_name(root: &str, pg: u32, n_pages: u32, ext: &str, singlefile: bool) -> S
     format!("{root}-{pg:0pad$}.{ext}")
 }
 
-// clamp like pdftoppm: -f below 1 is 1, -l past the end is the end
 /// `-pages`: `N` and `N-M` items, from 1, comma-separated; returned sorted and merged.
 fn parse_pages(s: &str) -> Result<Vec<(u32, u32)>, String> {
     let bad = |item: &str| format!("-pages: bad page or range '{item}' (use N or N-M, from 1)");
@@ -1018,6 +1193,7 @@ fn select_pages(n_pages: u32, ranges: &[(u32, u32)], max_pages: Option<u32>) -> 
         .collect()
 }
 
+// clamp like pdftoppm: -f below 1 is 1, -l past the end is the end
 fn page_range(
     n_pages: u32,
     first: Option<u32>,
@@ -1256,6 +1432,56 @@ mod tests {
             jobs: 1,
             worker: None,
             elapsed: 0.0,
+            after: None,
+            crash_page: None,
+        }
+    }
+
+    #[test]
+    fn a_dead_worker_is_restarted_past_the_page_it_died_on() {
+        let share = [1, 4, 7, 10];
+        // finished its share, whatever the exit code
+        assert_eq!(died_on(Some(0), true, Some(10), &share), None);
+        assert_eq!(died_on(Some(EXIT_MEMORY), true, Some(10), &share), None);
+        // died mid-share
+        assert_eq!(
+            died_on(Some(EXIT_OTHER), false, Some(4), &share),
+            Some((4, true))
+        );
+        assert_eq!(died_on(None, false, Some(4), &share), Some((4, true)));
+        assert_eq!(
+            died_on(Some(EXIT_MEMORY), false, Some(1), &share),
+            Some((1, true))
+        );
+        // on its last page: recorded, nothing left to restart for
+        assert_eq!(died_on(None, false, Some(10), &share), Some((10, false)));
+        // before any page: a restart would do the same
+        assert_eq!(died_on(Some(EXIT_OTHER), false, None, &share), None);
+        // the run is over
+        assert_eq!(died_on(Some(EXIT_TIME), false, Some(4), &share), None);
+        assert_eq!(
+            died_on(Some(EXIT_OPEN_OUTPUT), false, Some(4), &share),
+            None
+        );
+    }
+
+    #[test]
+    fn pdfium_version_file_parses() {
+        assert_eq!(
+            parse_pdfium_version("MAJOR=161\nMINOR=0\nBUILD=8206\nPATCH=0\n").as_deref(),
+            Some("161.0.8206.0")
+        );
+        assert_eq!(
+            parse_pdfium_version("MAJOR=161\r\nMINOR=0\r\nBUILD=8206\r\nPATCH=0").as_deref(),
+            Some("161.0.8206.0")
+        );
+        for bad in [
+            "",
+            "MAJOR=161\nMINOR=0\nBUILD=8206\n",
+            "MAJOR=x\nMINOR=0\nBUILD=1\nPATCH=0",
+            "MAJOR=\nMINOR=0\nBUILD=1\nPATCH=0",
+        ] {
+            assert_eq!(parse_pdfium_version(bad), None, "{bad:?}");
         }
     }
 
