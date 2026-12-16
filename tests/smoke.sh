@@ -92,6 +92,21 @@ p_pages=("$W"/p-*.ppm)
 "$B" -r 72 -f 3 -max-pages 4 "$T/twelve.pdf" "$W/m"
 [ "$(ls "$W"/m-*.ppm | tr '\n' ' ')" = "$W/m-03.ppm $W/m-04.ppm $W/m-05.ppm $W/m-06.ppm " ] || fail "max-pages"
 
+"$B" -r 72 -pages 9-10,2,5,9 -manifest "$W/pl.jsonl" "$T/twelve.pdf" "$W/pl"
+[ "$(ls "$W"/pl-*.ppm | tr '\n' ' ')" = "$W/pl-02.ppm $W/pl-05.ppm $W/pl-09.ppm $W/pl-10.ppm " ] || fail "-pages"
+[ "$(grep -o '"page":[0-9]*' "$W/pl.jsonl" | tr '\n' ' ')" = '"page":2 "page":5 "page":9 "page":10 ' ] || fail "-pages manifest order"
+"$B" -r 72 -pages 2,5,9-12 -max-pages 2 "$T/twelve.pdf" "$W/plm"
+[ "$(ls "$W"/plm-*.ppm | tr '\n' ' ')" = "$W/plm-02.ppm $W/plm-05.ppm " ] || fail "-pages with -max-pages"
+"$B" -r 72 -pages 11-20 "$T/twelve.pdf" "$W/ple" 2>"$W/ple.err" || fail "-pages past the end should render what exists"
+[ "$(ls "$W"/ple-*.ppm | tr '\n' ' ')" = "$W/ple-11.ppm $W/ple-12.ppm " ] || fail "-pages clamps to the document"
+grep -q "after the last page" "$W/ple.err" || fail "-pages past the end should warn"
+"$B" -r 72 -pages 13-20 "$T/twelve.pdf" "$W/pln" 2>/dev/null && rc=0 || rc=$?
+[ "$rc" = 99 ] || fail "-pages with no page in the document should exit 99 (got $rc)"
+for bad in "-pages 0" "-pages 5-3" "-pages 3,,4" "-pages x" "-pages 3 -f 1" "-pages 3 -l 4"; do
+  "$B" $bad "$T/twelve.pdf" "$W/x" 2>/dev/null && rc=0 || rc=$?
+  [ "$rc" = 99 ] || fail "'$bad' should exit 99 (got $rc)"
+done
+
 "$B" -r 300 -max-pixels 4000000 "$T/huge.pdf" "$W/h" 2>/dev/null
 [ "$(head -c 20 "$W/h-1.ppm" | sed -n 2p)" = "2000 2000" ] || fail "max-pixels"
 

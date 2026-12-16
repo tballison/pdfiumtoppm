@@ -16,6 +16,14 @@ limitations under the License.
 
 # Changes
 
+## Unreleased
+
+New, ours:
+
+- `-pages <list>`: pages and ranges in one call, such as `3,7,12-40`. Pages are
+  rendered in ascending order, each once; pages the document does not have are
+  skipped with a warning. Not with `-f`/`-l`.
+
 ## 0.3.0
 
 New, as `pdftoppm`:
