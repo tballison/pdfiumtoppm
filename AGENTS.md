@@ -31,9 +31,12 @@ Skills live in `.skills/dev/<name>/SKILL.md`; read the one matching the task.
   Keep them tiny.
 - `pdftoppm` is the behavioral reference. A deviation is either matched,
   rejected with a usage error, or documented in README "Not supported".
-- New flags: README options block, `USAGE` in `src/main.rs`, a smoke case,
-  a CHANGES.md line. Pure logic (sizing, page range) gets a unit test in
-  `src/main.rs`; only what needs `libpdfium` goes in `smoke.sh`.
+- New flags: README options block, `USAGE` in `src/args.rs`, a smoke case,
+  a CHANGES.md line. Pure logic (sizing, page range) gets a unit test in the
+  module that holds it; only what needs `libpdfium` goes in `smoke.sh`.
+- `src/`: `main.rs` (the run), `args.rs` (command line), `library.rs`
+  (finding pdfium), `limits.rs` (`-max-memory`, `-max-time`), `manifest.rs`,
+  `supervise.rs` (`-j`), `render.rs` (pages, sizing, encoding).
 - Comments: one terse line, only for a non-obvious WHY.
 - Be generous to upstream projects (PDFium, pdfium-render, pdfium-binaries,
   Poppler) in docs; never disparage.
