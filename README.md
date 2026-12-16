@@ -21,7 +21,7 @@ via [pdfium-render](https://crates.io/crates/pdfium-render) that speaks a
 subset of Poppler's `pdftoppm` command line. Unsupported flags are rejected,
 not ignored; `pdftoppm` remains the reference for behavior here. This project does not
 promise to track Poppler's development, and it adds a few flags `pdftoppm`
-lacks (`-pages`, `-max-pages`, `-max-pixels`, `-max-memory`, `-max-time`,
+lacks (`-pages`, `-j`, `-max-pages`, `-max-pixels`, `-max-memory`, `-max-time`,
 `-png-compress`, `-strict`).
 
 Independent project; not affiliated with Google, PDFium, pdfium-binaries, or pdfium-render.
@@ -48,6 +48,7 @@ pdfiumtoppm [options] <PDF-file> [<image-root>]
                       (Linux/Windows only; default 4096 or half of RAM,
                       whichever is lower; 0 = none)
   -max-time <fp>      wall-clock limit in seconds for the whole run; exit 5
+  -j <int>            render with up to this many processes (default 1)
   -png                write PNG (default binary PPM/PGM)
   -png-compress <int> PNG zlib level 0-9 (default 1; pdftoppm uses 6)
   -jpeg               write JPEG
@@ -70,6 +71,22 @@ commas (`3,7,12-40`). Pages are rendered in ascending order and each only once,
 whatever the order given. Pages the document does not have are skipped with a
 warning; if none remain the run exits 99. A malformed list, or `-pages` with
 `-f`/`-l`, is a usage error. `-max-pages` then keeps the first that many.
+
+`-j N` shares the selected pages between up to N processes, since PDFium renders one
+page at a time within a process. The files are the same as with one process.
+It needs `<image-root>` (the processes cannot share stdout), and never starts
+more processes than there are pages. What changes:
+
+- `-manifest` lines arrive in the order pages finish, not page order.
+- `-max-memory` applies to each process, so the run may use N times as much.
+- `-max-time` still bounds the whole run; every page in progress is recorded
+  as `timeout`.
+- The exit code is the one a single process would give for the same pages; if
+  the processes disagree, 5 wins over 4, then 2, then 99.
+- If one process dies mid-run (a PDFium crash), its remaining pages, every Nth
+  of the selection, are not rendered and the run exits 99; the others finish.
+  The manifest says which pages were written.
+- Ending the first process ends the others.
 
 Output: `<image-root>-<N>.<ext>`, where `N` is the PDF page number
 zero-padded to the width of the document's page count, as in `pdftoppm`:
