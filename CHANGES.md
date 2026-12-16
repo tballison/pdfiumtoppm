@@ -21,6 +21,9 @@ limitations under the License.
 - Linux: the default `-max-memory` (4096 MiB or half of memory) counts the
   process's cgroup limit, so in a container it is half of the container's
   memory, not of the host's. `-v` prints the default it would use.
+- README: `-j` writes the same pages as one process, but a page's pixels can
+  differ slightly, as they can between any two runs that render different
+  pages first. 0.4.0's notes said the files were the same.
 
 ## 0.4.0
 

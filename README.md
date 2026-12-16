@@ -101,7 +101,12 @@ warning; if none remain the run exits 99. A malformed list, or `-pages` with
 `-f`/`-l`, is a usage error. `-max-pages` then keeps the first that many.
 
 `-j N` shares the selected pages between up to N processes, since PDFium renders one
-page at a time within a process. The files are the same as with one process.
+page at a time within a process. The same pages are written, to the same file
+names. The pixels are usually identical too, but not always: PDFium keeps font
+state for a document as it goes, so a page's text can be drawn slightly
+differently depending on which pages the same process rendered before it (seen
+on a file whose fonts are not embedded; the text reads the same). The same is
+true of one page rendered alone with `-f`/`-l` against a run of the whole file.
 It needs `<image-root>` (the processes cannot share stdout), and never starts
 more processes than there are pages. What changes:
 
