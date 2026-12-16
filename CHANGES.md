@@ -16,7 +16,7 @@ limitations under the License.
 
 # Changes
 
-## Unreleased
+## 0.4.0
 
 New, ours:
 
@@ -26,13 +26,19 @@ New, ours:
 - `-j <int>`: render with up to that many processes, never more than there are
   pages. Same files as one process;
   `-manifest` lines come in completion order, `-max-memory` is per process,
-  `-max-time` is for the whole run.
+  `-max-time` is for the whole run. A process that dies on a page costs that
+  page only: it is recorded as `crashed` and the rest of its share is rendered
+  by a new process.
+- `-v` also prints the pdfium library that would be loaded and, from the
+  `VERSION` file its archive ships, its version.
 
 Changed:
 
 - Windows: `-max-memory` is now a per-process limit on the Job Object, not a
   limit on the job, so each `-j` process gets its own.
-- pdfium-binaries `chromium/8206` (PDFium 161.0.8206.0).
+- pdfium-binaries `chromium/8206` (PDFium 161.0.8206.0), pdfium-render 0.9.6.
+- A weekly workflow opens the pull request for a new pdfium-binaries release
+  (`tests/bump_pdfium.py` does the same locally).
 
 ## 0.3.0
 

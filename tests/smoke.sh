@@ -95,12 +95,32 @@ done
 [ "$(grep -c '"status":"ok"' "$W/j3.jsonl")" = 12 ] || fail "-j manifest should have whole lines"
 "$B" -r 72 -j 8 -pages 2,5,9-10 "$T/twelve.pdf" "$W/j8"
 [ "$(ls "$W"/j8-*.ppm | tr '\n' ' ')" = "$W/j8-02.ppm $W/j8-05.ppm $W/j8-09.ppm $W/j8-10.ppm " ] || fail "-j with -pages"
+# a worker that dies costs the page it was on, not the rest of its share
+"$B" -r 72 -j 2 -test-crash-page 5 -manifest "$W/jc.jsonl" "$T/twelve.pdf" "$W/jc" 2>/dev/null && rc=0 || rc=$?
+[ "$rc" = 99 ] || fail "-j with a dead worker should exit 99 (got $rc)"
+jc_pages=("$W"/jc-*.ppm)
+[ "${#jc_pages[@]}" = 11 ] && [ ! -e "$W/jc-05.ppm" ] || fail "-j should render every page but the one that killed a worker"
+[ "$(wc -l < "$W/jc.jsonl" | tr -d ' ')" = 12 ] || fail "-j manifest should have a line for the page that killed a worker"
+grep -q '^{"page":5,"status":"crashed",' "$W/jc.jsonl" || fail "-j manifest should say which page killed a worker"
 for bad in "-j 0" "-j x"; do
   "$B" $bad "$T/twelve.pdf" "$W/x" 2>/dev/null && rc=0 || rc=$?
   [ "$rc" = 99 ] || fail "'$bad' should exit 99 (got $rc)"
 done
 "$B" -r 72 -j 2 "$T/twelve.pdf" >/dev/null 2>&1 && rc=0 || rc=$?
 [ "$rc" = 99 ] || fail "-j to stdout should exit 99 (got $rc)"
+
+# -v names the library it would load, and its version where the archive's VERSION file is by it
+"$B" -v > "$W/v.out" || fail "-v should exit 0"
+grep -q '^pdfiumtoppm version [0-9]' "$W/v.out" || fail "-v should print the version"
+if [ -n "${PDFIUM_PATH:-}" ]; then
+  grep -q '^pdfium library: .*pdfium' "$W/v.out" || fail "-v should name the pdfium library"
+  if [ -f "$PDFIUM_PATH/../VERSION" ]; then
+    build=$(sed -n 's/^BUILD=//p' "$PDFIUM_PATH/../VERSION" | tr -d '\r')
+    grep -q "^pdfium version: [0-9]*\.[0-9]*\.$build\." "$W/v.out" || fail "-v should print the pdfium version ($build)"
+  fi
+fi
+"$B" -v -pdfium /nonexistent > "$W/v2.out" || fail "-v without a library should still exit 0"
+grep -q '^pdfium library: none loaded' "$W/v2.out" || fail "-v should say when no library loads"
 
 "$B" -r 72 -gray "$T/twelve.pdf" "$W/g"
 [ "$(head -c 2 "$W/g-01.pgm")" = P5 ] || fail "expected P5"
