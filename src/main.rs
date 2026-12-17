@@ -116,10 +116,13 @@ fn main() {
         },
     };
     if opts.singlefile && pages.len() > 1 {
-        eprintln!(
-            "Warning: Single file will write only the first of the {} pages.",
-            pages.len()
-        );
+        // once, from the supervisor
+        if opts.worker.is_none() {
+            eprintln!(
+                "Warning: Single file will write only the first of the {} pages.",
+                pages.len()
+            );
+        }
         pages.truncate(1);
     }
     let ext = match (opts.png, opts.jpeg.is_some(), opts.gray) {
