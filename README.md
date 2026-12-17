@@ -34,12 +34,12 @@ What it is for: page images for OCR and other pipelines, from PDFs that may be
 hostile. `-max-time`, `-max-pixels` and `-max-pages` keep such a PDF from
 running forever, rendering an enormous image, or rendering page after page.
 On Linux and Windows it also defends against running out of memory: by
-default the process is capped (`-max-memory`), so a PDF that asks for too much
-costs that page, or at worst that run, and leaves the rest of the machine's
-memory alone. macOS gives a process no
-dependable memory cap, so the native Mac build is for PDFs you trust; for
-hostile ones on a Mac, run the Linux build in Docker, where the cap and the
-container's own both hold (see
+default each process is capped (`-max-memory`), so a PDF that asks for too
+much costs that page, or at worst that run, not the machine. With `-j` on a
+small machine the caps can add up to more than half of its memory (see
+[Options](#options)). macOS gives a process no dependable memory cap, so the
+native Mac build is for PDFs you trust; for hostile ones on a Mac, run the
+Linux build in Docker, where the cap and the container's own both hold (see
 [macOS and untrusted PDFs](#macos-and-untrusted-pdfs)). It writes each file
 whole or not at all, and can report one JSON line per page. `-pages` and `-j`
 render a chosen set of pages with several processes. Measurements against
@@ -125,7 +125,8 @@ is always in a process apart from the first, even for one page. What changes:
   The default is shared instead, on any machine and not only in a container:
   half of memory divided by the number of processes, at most 4096 MiB and at
   least 512 MiB each (or the whole half, if that is lower). On 8 GiB, `-j 4`
-  gives each process 1024 MiB. The limit counts address space, which runs
+  gives each process 1024 MiB. That floor can add up to more than the half:
+  on 2 GiB, `-j 8` allows 8 x 512 MiB. The limit counts address space, which runs
   ahead of memory in use, so a very large page may need `-max-memory` raised.
 - `-max-time` still bounds the whole run; every page in progress is recorded
   as `timeout`.
@@ -133,7 +134,9 @@ is always in a process apart from the first, even for one page. What changes:
   the processes disagree, 5 wins over 4, then 2, then 99.
 - If a process dies on a page (a PDFium crash), that page is lost and recorded
   in the manifest as `crashed`; a new process renders the rest of its share,
-  and the run exits 99 (or 4, if it looked like memory). Without `-j` the
+  and the run exits 99 (or 4, if it looked like memory). A process the
+  kernel's out-of-memory killer ends (signal 9) cannot say why, so its page
+  is `crashed` and the exit 99; the message names the signal. Without `-j` the
   same crash ends the run at that page and leaves no manifest line for it.
 - Ending the first process ends the others.
 

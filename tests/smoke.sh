@@ -106,7 +106,7 @@ grep -q '^{"page":5,"status":"crashed",' "$W/jc.jsonl" || fail "-j manifest shou
 "$B" -r 72 -j 2 -pages 5 -test-crash-page 5 -manifest "$W/j1.jsonl" "$T/twelve.pdf" "$W/j1" 2>/dev/null && rc=0 || rc=$?
 [ "$rc" = 99 ] || fail "-j with one page and a dead worker should exit 99 (got $rc)"
 grep -q '^{"page":5,"status":"crashed",' "$W/j1.jsonl" || fail "-j with one page should still record the crash"
-"$B" -r 72 -j 2 -singlefile "$T/twelve.pdf" "$W/js" 2>/dev/null
+[ "$("$B" -r 72 -j 2 -singlefile "$T/twelve.pdf" "$W/js" 2>&1 | grep -c 'Single file')" = 1 ] || fail "-j with -singlefile should warn once"
 cmp -s "$W/p-01.ppm" "$W/js.ppm" || fail "-j with -singlefile should write the first page"
 [ "$("$B" -r 72 -j 3 -jpegopt quality=5 "$T/twelve.pdf" "$W/jw" 2>&1 | grep -c jpegopt)" = 1 ] || fail "-j should warn once, not once per process"
 for bad in "-j 0" "-j x"; do
