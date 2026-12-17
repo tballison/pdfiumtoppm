@@ -29,9 +29,9 @@ use std::time::Instant;
 use crate::args::parse_args;
 use crate::library::bind_pdfium;
 use crate::limits::{
-    limit_memory, physical_memory, resolve_max_memory, start_watchdog, CURRENT_PAGE,
+    limit_memory, lock_part, physical_memory, resolve_max_memory, start_watchdog, CURRENT_PAGE,
 };
-use crate::manifest::{record, PageRecord, MANIFEST};
+use crate::manifest::{record, record_skipped, PageRecord, MANIFEST, SELECTED};
 use crate::render::{out_name, page_range, render_page, select_pages, write_image, PageError};
 use crate::supervise::{exit_with_supervisor, supervise};
 
@@ -140,7 +140,13 @@ fn main() {
             None => File::create(p).and_then(|_| OpenOptions::new().append(true).open(p)),
         };
         match f {
-            Ok(f) => *MANIFEST.lock().unwrap() = Some(f),
+            Ok(f) => {
+                *MANIFEST.lock().unwrap() = Some(f);
+                // a worker's supervisor answers for the pages no one reached
+                if opts.worker.is_none() {
+                    *SELECTED.lock().unwrap() = Some((p.clone(), pages.clone()));
+                }
+            }
             Err(e) => {
                 eprintln!("Error: could not write {}: {e}", p.display());
                 exit(EXIT_OPEN_OUTPUT);
@@ -185,6 +191,9 @@ fn main() {
 
     // like pdftoppm: skip bad pages; nonzero exit only if nothing rendered, or -strict
     let (mut failed, mut ok, mut oom) = (0u32, 0u32, 0u32);
+    if opts.crash_page == Some(0) {
+        std::process::abort();
+    }
     for pg in pages {
         CURRENT_PAGE.store(pg, Ordering::SeqCst);
         if opts.worker.is_some() {
@@ -205,11 +214,13 @@ fn main() {
             ..Default::default()
         };
         let mut msg = String::new();
+        let mut held = None;
         match render_page(&doc, pg, &opts) {
             Ok((img, dpi, downscaled)) => {
                 rec.size = Some((img.width(), img.height(), dpi, downscaled));
                 match write_image(&img, dpi, out.as_deref(), &opts) {
-                    Ok(n) => {
+                    Ok((n, part)) => {
+                        held = part;
                         rec.status = "ok";
                         rec.bytes = Some(n);
                         ok += 1;
@@ -224,6 +235,7 @@ fn main() {
                         rec.error = Some(&msg);
                         rec.ms = Some(start.elapsed().as_millis());
                         record(&rec);
+                        let _held = record_skipped();
                         exit(EXIT_OPEN_OUTPUT);
                     }
                 }
@@ -246,7 +258,11 @@ fn main() {
             rec.error = Some(&msg);
         }
         rec.ms = Some(start.elapsed().as_millis());
+        // one step for -max-time: the page is in progress or it has its line, never both
+        let held = held.unwrap_or_else(lock_part);
         record(&rec);
+        CURRENT_PAGE.store(0, Ordering::SeqCst);
+        drop(held);
         if opts.worker.is_some() {
             // a death from here on is not this page's
             let _ = writeln!(std::io::stdout(), "done");

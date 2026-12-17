@@ -97,7 +97,7 @@ pub(crate) struct Opts {
     pub(crate) elapsed: f64,
     // internal: a restarted worker skips its pages up to the one its predecessor died on
     pub(crate) after: Option<u32>,
-    // internal, for the tests: abort before this page
+    // internal, for the tests: abort before this page (0: before the first)
     pub(crate) crash_page: Option<u32>,
 }
 

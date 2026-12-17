@@ -129,7 +129,7 @@ is always in a process apart from the first, even for one page. What changes:
   on 2 GiB, `-j 8` allows 8 x 512 MiB. The limit counts address space, which runs
   ahead of memory in use, so a very large page may need `-max-memory` raised.
 - `-max-time` still bounds the whole run; every page in progress is recorded
-  as `timeout`.
+  as `timeout`, and the pages not reached as `skipped`.
 - The exit code is the one a single process would give for the same pages; if
   the processes disagree, 5 wins over 4, then 2, then 99.
 - If a process dies on a page (a PDFium crash), that page is lost and recorded
@@ -137,7 +137,8 @@ is always in a process apart from the first, even for one page. What changes:
   and the run exits 99 (or 4, if it looked like memory). A process the
   kernel's out-of-memory killer ends (signal 9) cannot say why, so its page
   is `crashed` and the exit 99; the message names the signal. Without `-j` the
-  same crash ends the run at that page and leaves no manifest line for it.
+  same crash ends the run at that page and leaves no manifest line for it or
+  the pages after it.
 - Ending the first process ends the others.
 
 Output: `<image-root>-<N>.<ext>`, where `N` is the PDF page number
@@ -158,7 +159,7 @@ Exit codes as `pdftoppm`: 0 ok, 1 could not open PDF, 2 could not write, 99
 other (including an empty page range); plus, ours, 4 when `-max-memory` was
 hit and 5 when `-max-time` was.
 
-`-manifest <path>` writes one JSON object per line for each page attempted,
+`-manifest <path>` writes one JSON object per line for each page of the run,
 appended and flushed as the page finishes, so a crash or `-max-time` still
 leaves every earlier record:
 
@@ -166,11 +167,17 @@ leaves every earlier record:
 {"page":1,"status":"ok","file":"out-1.png","width":1275,"height":1650,"dpi":150.00,"downscaled":false,"bytes":10190,"ms":2}
 {"page":2,"status":"failed","ms":0,"error":"degenerate page size 0x100 pt"}
 {"page":3,"status":"timeout"}
+{"page":4,"status":"skipped"}
 ```
 
 `status` is `ok`, `failed`, `memory` (over `-max-memory`), `timeout` (the
-page in progress when `-max-time` hit), or, with `-j`, `crashed` (the page a
-process died on). `dpi` is the effective resolution after
+page in progress when `-max-time` hit), `skipped` (the run ended before
+reaching the page), or, with `-j`, `crashed` (the page a process died on).
+When a run ends early (`-max-time`, a failed write, or with `-j` a process
+that could not start or go on), each page it did not reach gets a `skipped`
+line, so the manifest names every page of the run. Two exceptions: a crash
+without `-j` ends the process before it can write them, and they need the
+manifest to be a regular file, not a pipe. `dpi` is the effective resolution after
 `-scale-to`/`-max-pixels`; `downscaled` says `-max-pixels` shrank the page.
 `file` is absent for stdout. `bytes` and the size fields appear only for `ok`;
 `ms` covers render and encode. Fields may be added; existing ones keep their

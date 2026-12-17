@@ -14,14 +14,19 @@
 
 //! `-manifest`: one JSON line per page.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::Write;
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
 
 use crate::limits::hard_exit;
 use crate::EXIT_OPEN_OUTPUT;
 
 pub(crate) static MANIFEST: Mutex<Option<File>> = Mutex::new(None);
+
+// the manifest's path and the run's pages, in the process that answers for the whole run
+pub(crate) static SELECTED: Mutex<Option<(PathBuf, Vec<u32>)>> = Mutex::new(None);
 
 #[derive(Default)]
 pub(crate) struct PageRecord<'a> {
@@ -83,9 +88,73 @@ pub(crate) fn record(r: &PageRecord) {
     }
 }
 
+/// The pages that have a line in a manifest's text.
+fn recorded_pages(text: &str) -> HashSet<u32> {
+    text.lines()
+        .filter_map(|l| {
+            l.strip_prefix("{\"page\":")?
+                .split(',')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .collect()
+}
+
+fn skipped_lines(pages: &[u32], text: &str) -> String {
+    let have = recorded_pages(text);
+    pages
+        .iter()
+        .filter(|pg| !have.contains(pg))
+        .map(|&page| {
+            manifest_line(&PageRecord {
+                page,
+                status: "skipped",
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
+/// A `skipped` line for every page of the run that has none: the run ended before it.
+/// Returns the manifest's lock, so a caller about to exit keeps other threads from adding lines.
+pub(crate) fn record_skipped() -> MutexGuard<'static, Option<File>> {
+    let mut m = MANIFEST.lock().unwrap_or_else(|e| e.into_inner());
+    let selected = SELECTED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let (Some(f), Some((path, pages))) = (m.as_mut(), selected) {
+        // read back, so workers' lines count; a pipe cannot be
+        let regular = std::fs::metadata(&path).is_ok_and(|md| md.is_file());
+        if let Some(text) = regular
+            .then(|| std::fs::read_to_string(&path).ok())
+            .flatten()
+        {
+            if let Err(e) = f.write_all(skipped_lines(&pages, &text).as_bytes()) {
+                eprintln!("Error: could not write manifest: {e}");
+                hard_exit(EXIT_OPEN_OUTPUT);
+            }
+        }
+    }
+    m
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_without_a_line_are_skipped() {
+        let text = "{\"page\":3,\"status\":\"ok\",\"file\":\"a,{\\\"page\\\":9,.png\"}\n{\"page\":1,\"status\":\"timeout\"}\n";
+        assert_eq!(recorded_pages(text), HashSet::from([1, 3]));
+        assert_eq!(
+            skipped_lines(&[1, 2, 3, 9], text),
+            "{\"page\":2,\"status\":\"skipped\"}\n{\"page\":9,\"status\":\"skipped\"}\n"
+        );
+        assert_eq!(skipped_lines(&[1, 3], text), "");
+        assert_eq!(
+            skipped_lines(&[7], ""),
+            "{\"page\":7,\"status\":\"skipped\"}\n"
+        );
+    }
 
     #[test]
     fn manifest_lines_are_json() {

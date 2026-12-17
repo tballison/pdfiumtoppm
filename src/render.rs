@@ -21,7 +21,7 @@ use image::DynamicImage;
 use pdfium_render::prelude::*;
 
 use crate::args::Opts;
-use crate::limits::CURRENT_PART;
+use crate::limits::{lock_part, PartGuard};
 
 pub(crate) enum PageError {
     Memory(usize),
@@ -204,31 +204,34 @@ impl<W: Write> Write for Counter<W> {
     }
 }
 
-// via <out>.part and rename, so a crash or full disk never leaves a truncated <out>; returns bytes written
+// via <out>.part and rename, so a crash or full disk never leaves a truncated <out>.
+// Returns bytes written and, for a file, the lock to hold until the page is recorded.
 pub(crate) fn write_image(
     img: &DynamicImage,
     dpi: f32,
     out: Option<&str>,
     opts: &Opts,
-) -> Result<u64, Box<dyn std::error::Error>> {
+) -> Result<(u64, Option<PartGuard>), Box<dyn std::error::Error>> {
     let Some(out) = out else {
         let mut w = BufWriter::new(Counter(std::io::stdout().lock(), 0));
         encode(img, dpi, &mut w, opts)?;
-        return Ok(w.into_inner().map_err(|e| e.into_error())?.1);
+        return Ok((w.into_inner().map_err(|e| e.into_error())?.1, None));
     };
     let part = format!("{out}.part");
-    *CURRENT_PART.lock().unwrap() = Some(part.clone());
-    let res = (|| -> Result<u64, Box<dyn std::error::Error>> {
+    *lock_part() = Some(part.clone());
+    let res = (|| -> Result<(u64, Option<PartGuard>), Box<dyn std::error::Error>> {
         let mut w = BufWriter::new(Counter(File::create(&part)?, 0));
         encode(img, dpi, &mut w, opts)?;
         let n = w.into_inner().map_err(|e| e.into_error())?.1;
+        let mut held = lock_part();
         std::fs::rename(&part, out)?;
-        Ok(n)
+        *held = None;
+        Ok((n, Some(held)))
     })();
     if res.is_err() {
         let _ = std::fs::remove_file(&part);
+        *lock_part() = None;
     }
-    *CURRENT_PART.lock().unwrap() = None;
     res
 }
 
