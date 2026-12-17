@@ -31,7 +31,16 @@ pdfiumtoppm -png -r 150 -pages 3,7,12-40 -j 4 -manifest out.jsonl in.pdf out
 ```
 
 What it is for: page images for OCR and other pipelines, from PDFs that may be
-hostile. It has limits on memory, time, pixels and pages, writes each file
+hostile. `-max-time`, `-max-pixels` and `-max-pages` keep such a PDF from
+running forever, rendering an enormous image, or rendering page after page.
+On Linux and Windows it also defends against running out of memory: by
+default the process is capped (`-max-memory`), so a PDF that asks for too much
+costs that page, or at worst that run, and leaves the rest of the machine's
+memory alone. macOS gives a process no
+dependable memory cap, so the native Mac build is for PDFs you trust; for
+hostile ones on a Mac, run the Linux build in Docker, where the cap and the
+container's own both hold (see
+[macOS and untrusted PDFs](#macos-and-untrusted-pdfs)). It writes each file
 whole or not at all, and can report one JSON line per page. `-pages` and `-j`
 render a chosen set of pages with several processes. Measurements against
 `pdftoppm` are under [Comparing with pdftoppm](#comparing-with-pdftoppm);
@@ -108,10 +117,16 @@ differently depending on which pages the same process rendered before it (seen
 on a file whose fonts are not embedded; the text reads the same). The same is
 true of one page rendered alone with `-f`/`-l` against a run of the whole file.
 It needs `<image-root>` (the processes cannot share stdout), and never starts
-more processes than there are pages. What changes:
+more rendering processes than there are pages. With `-j` above 1 the rendering
+is always in a process apart from the first, even for one page. What changes:
 
 - `-manifest` lines arrive in the order pages finish, not page order.
 - `-max-memory` applies to each process, so the run may use N times as much.
+  The default is shared instead, on any machine and not only in a container:
+  half of memory divided by the number of processes, at most 4096 MiB and at
+  least 512 MiB each (or the whole half, if that is lower). On 8 GiB, `-j 4`
+  gives each process 1024 MiB. The limit counts address space, which runs
+  ahead of memory in use, so a very large page may need `-max-memory` raised.
 - `-max-time` still bounds the whole run; every page in progress is recorded
   as `timeout`.
 - The exit code is the one a single process would give for the same pages; if
@@ -119,7 +134,7 @@ more processes than there are pages. What changes:
 - If a process dies on a page (a PDFium crash), that page is lost and recorded
   in the manifest as `crashed`; a new process renders the rest of its share,
   and the run exits 99 (or 4, if it looked like memory). Without `-j` the
-  same crash ends the run at that page.
+  same crash ends the run at that page and leaves no manifest line for it.
 - Ending the first process ends the others.
 
 Output: `<image-root>-<N>.<ext>`, where `N` is the PDF page number

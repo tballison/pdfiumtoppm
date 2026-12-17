@@ -123,7 +123,7 @@ pub(crate) fn print_version(explicit: Option<&Path>) {
         }
         Err(e) => println!("pdfium library: none loaded\n{e}"),
     }
-    match resolve_max_memory(None, physical_memory()) {
+    match resolve_max_memory(None, physical_memory(), 1) {
         Some(m) => println!("default -max-memory: {m} MiB"),
         None => println!("default -max-memory: none"),
     }

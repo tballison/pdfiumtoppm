@@ -102,6 +102,13 @@ jc_pages=("$W"/jc-*.ppm)
 [ "${#jc_pages[@]}" = 11 ] && [ ! -e "$W/jc-05.ppm" ] || fail "-j should render every page but the one that killed a worker"
 [ "$(wc -l < "$W/jc.jsonl" | tr -d ' ')" = 12 ] || fail "-j manifest should have a line for the page that killed a worker"
 grep -q '^{"page":5,"status":"crashed",' "$W/jc.jsonl" || fail "-j manifest should say which page killed a worker"
+# one page is still supervised: the crash is recorded, not just an exit code
+"$B" -r 72 -j 2 -pages 5 -test-crash-page 5 -manifest "$W/j1.jsonl" "$T/twelve.pdf" "$W/j1" 2>/dev/null && rc=0 || rc=$?
+[ "$rc" = 99 ] || fail "-j with one page and a dead worker should exit 99 (got $rc)"
+grep -q '^{"page":5,"status":"crashed",' "$W/j1.jsonl" || fail "-j with one page should still record the crash"
+"$B" -r 72 -j 2 -singlefile "$T/twelve.pdf" "$W/js" 2>/dev/null
+cmp -s "$W/p-01.ppm" "$W/js.ppm" || fail "-j with -singlefile should write the first page"
+[ "$("$B" -r 72 -j 3 -jpegopt quality=5 "$T/twelve.pdf" "$W/jw" 2>&1 | grep -c jpegopt)" = 1 ] || fail "-j should warn once, not once per process"
 for bad in "-j 0" "-j x"; do
   "$B" $bad "$T/twelve.pdf" "$W/x" 2>/dev/null && rc=0 || rc=$?
   [ "$rc" = 99 ] || fail "'$bad' should exit 99 (got $rc)"

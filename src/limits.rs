@@ -140,14 +140,19 @@ fn cgroup_memory() -> Option<u64> {
 }
 
 const DEFAULT_MAX_MEMORY_MIB: u64 = 4096;
+// a share of the default is not cut below this: a renderer is unreliable with much less
+const MIN_SHARED_MEMORY_MIB: u64 = 512;
 
-// None = no limit: -max-memory 0, or a platform that cannot set one
-pub(crate) fn resolve_max_memory(flag: Option<u64>, phys: Option<u64>) -> Option<u64> {
+// None = no limit: -max-memory 0, or a platform that cannot set one.
+// The default's half of memory is shared between `procs` renderers; a given limit is not.
+pub(crate) fn resolve_max_memory(flag: Option<u64>, phys: Option<u64>, procs: u32) -> Option<u64> {
     match flag {
         Some(0) => None,
         Some(m) => Some(m),
         None if MEMORY_LIMIT_SUPPORTED => Some(phys.map_or(DEFAULT_MAX_MEMORY_MIB, |b| {
-            DEFAULT_MAX_MEMORY_MIB.min(b >> 21).max(1)
+            let half = b >> 21;
+            let share = (half / u64::from(procs.max(1))).max(MIN_SHARED_MEMORY_MIB.min(half));
+            DEFAULT_MAX_MEMORY_MIB.min(share).max(1)
         })),
         None => None,
     }
@@ -330,15 +335,21 @@ mod tests {
     #[test]
     fn default_max_memory_is_4g_or_half_ram() {
         const G: u64 = 1 << 30;
-        assert_eq!(resolve_max_memory(Some(0), Some(32 * G)), None);
-        assert_eq!(resolve_max_memory(Some(512), Some(32 * G)), Some(512));
+        assert_eq!(resolve_max_memory(Some(0), Some(32 * G), 1), None);
+        assert_eq!(resolve_max_memory(Some(512), Some(32 * G), 4), Some(512));
         if MEMORY_LIMIT_SUPPORTED {
-            assert_eq!(resolve_max_memory(None, Some(32 * G)), Some(4096));
-            assert_eq!(resolve_max_memory(None, Some(4 * G)), Some(2048));
-            assert_eq!(resolve_max_memory(None, Some(1)), Some(1));
-            assert_eq!(resolve_max_memory(None, None), Some(4096));
+            assert_eq!(resolve_max_memory(None, Some(32 * G), 1), Some(4096));
+            assert_eq!(resolve_max_memory(None, Some(4 * G), 1), Some(2048));
+            assert_eq!(resolve_max_memory(None, Some(1), 1), Some(1));
+            assert_eq!(resolve_max_memory(None, None, 8), Some(4096));
+            // -j: the workers share the half
+            assert_eq!(resolve_max_memory(None, Some(32 * G), 4), Some(4096));
+            assert_eq!(resolve_max_memory(None, Some(8 * G), 4), Some(1024));
+            // but no share is cut below 512 MiB, or the unshared half if that is lower
+            assert_eq!(resolve_max_memory(None, Some(2 * G), 4), Some(512));
+            assert_eq!(resolve_max_memory(None, Some(G / 2), 4), Some(256));
         } else {
-            assert_eq!(resolve_max_memory(None, Some(32 * G)), None);
+            assert_eq!(resolve_max_memory(None, Some(32 * G), 1), None);
         }
     }
 }
