@@ -31,7 +31,10 @@ jobs:
       - id: bump
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: echo "tag=$(python3 -I tests/bump_pdfium.py)" >> "$GITHUB_OUTPUT"
+        # assigned first: a failure inside echo "$(...)" would pass for "no new release"
+        run: |
+          tag=$(python3 -I tests/bump_pdfium.py)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - if: steps.bump.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}

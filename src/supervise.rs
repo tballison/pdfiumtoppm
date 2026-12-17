@@ -69,7 +69,7 @@ fn merge_exit(codes: &[Option<i32>], strict: bool) -> i32 {
     }
 }
 
-/// For a worker that stopped early: the page it died on, and whether its share has more.
+/// For a worker that stopped early: the last page it started, and whether its share has more.
 fn died_on(
     code: Option<i32>,
     ended: bool,
@@ -85,16 +85,27 @@ fn died_on(
     Some((pg, share.last().is_some_and(|l| *l > pg)))
 }
 
-// one worker at a time over one share of the pages, restarted past a page that kills it
-fn run_share(
-    exe: &Path,
-    i: u32,
+// what every share's workers are started with
+struct Run<'a> {
+    exe: &'a Path,
     jobs: u32,
-    share: &[u32],
-    opts: &Opts,
+    opts: &'a Opts,
+    // the default -max-memory, split between the workers
+    worker_memory: Option<u64>,
     started: Instant,
-    part_of: &(dyn Fn(u32) -> Option<String> + Sync),
-) -> Vec<Option<i32>> {
+    part_of: &'a (dyn Fn(u32) -> Option<String> + Sync),
+}
+
+// one worker at a time over one share of the pages, restarted past a page that kills it
+fn run_share(run: &Run, i: u32, share: &[u32]) -> Vec<Option<i32>> {
+    let &Run {
+        exe,
+        jobs,
+        opts,
+        worker_memory,
+        started,
+        part_of,
+    } = run;
     let mut codes = Vec::new();
     let mut after: Option<u32> = None;
     loop {
@@ -107,6 +118,9 @@ fn run_share(
             .stdout(Stdio::piped());
         if let Some(pg) = after {
             cmd.arg("-after").arg(pg.to_string());
+        }
+        if let Some(m) = worker_memory {
+            cmd.arg("-max-memory").arg(m.to_string());
         }
         if opts.max_time.is_some() {
             cmd.arg("-elapsed")
@@ -122,39 +136,59 @@ fn run_share(
         };
         // held open, never written: the worker exits when it closes; wait() would close it
         let _stdin = child.stdin.take();
-        // the worker names each page before it starts it, then says "end"
-        let (mut last, mut ended) = (None, false);
+        // the worker names each page before it starts it, says "done" after it, then "end"
+        let (mut last, mut in_page, mut ended) = (None, false, false);
         if let Some(out) = child.stdout.take() {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 match line.parse() {
-                    Ok(pg) => last = Some(pg),
+                    Ok(pg) => (last, in_page) = (Some(pg), true),
+                    Err(_) if line == "done" => in_page = false,
                     Err(_) => ended |= line == "end",
                 }
             }
         }
-        let code = child.wait().ok().and_then(|s| s.code());
+        let status = child.wait().ok();
+        let code = status.and_then(|s| s.code());
         codes.push(code);
+        let msg = match (code, status.and_then(signal)) {
+            (Some(c), _) => format!("the renderer process exited {c}"),
+            // 9 with no one sending it is the kernel's out-of-memory killer
+            (None, Some(9)) => {
+                "the renderer process was killed by signal 9 (out of memory, if nothing else sent it)"
+                    .to_string()
+            }
+            (None, Some(s)) => format!("the renderer process was killed by signal {s}"),
+            (None, None) => "the renderer process was lost".to_string(),
+        };
         let Some((pg, more)) = died_on(code, ended, last, share) else {
+            let left = share.iter().filter(|p| after.is_none_or(|a| **p > a));
+            // a timeout or a failed write has already said why
+            if !ended && last.is_none() && !matches!(code, Some(EXIT_TIME | EXIT_OPEN_OUTPUT)) {
+                eprintln!(
+                    "Error: -j: {msg} before starting a page; {} page(s) not rendered",
+                    left.count()
+                );
+            }
             return codes;
         };
-        let msg = match code {
-            Some(c) => format!("the renderer process exited {c}"),
-            None => "the renderer process was killed by a signal".to_string(),
-        };
-        eprintln!("Error: page {pg}: {msg}");
-        if let Some(part) = part_of(pg) {
-            let _ = std::fs::remove_file(part);
+        if in_page {
+            eprintln!("Error: page {pg}: {msg}");
+            if let Some(part) = part_of(pg) {
+                let _ = std::fs::remove_file(part);
+            }
+            record(&PageRecord {
+                page: pg,
+                status: if code == Some(EXIT_MEMORY) {
+                    "memory"
+                } else {
+                    "crashed"
+                },
+                error: Some(&msg),
+                ..Default::default()
+            });
+        } else {
+            eprintln!("Error: -j: {msg} after page {pg}");
         }
-        record(&PageRecord {
-            page: pg,
-            status: if code == Some(EXIT_MEMORY) {
-                "memory"
-            } else {
-                "crashed"
-            },
-            error: Some(&msg),
-            ..Default::default()
-        });
         if !more {
             return codes;
         }
@@ -162,11 +196,22 @@ fn run_share(
     }
 }
 
+#[cfg(unix)]
+fn signal(s: std::process::ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(&s)
+}
+
+#[cfg(not(unix))]
+fn signal(_: std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
 // processes, not threads: PDFium is not thread-safe
 pub(crate) fn supervise(
     jobs: u32,
     pages: &[u32],
     opts: &Opts,
+    worker_memory: Option<u64>,
     started: Instant,
     part_of: &(dyn Fn(u32) -> Option<String> + Sync),
 ) -> i32 {
@@ -175,6 +220,14 @@ pub(crate) fn supervise(
         eprintln!("Error: -j: could not find this executable: {e}");
         exit(EXIT_OTHER);
     });
+    let run = Run {
+        exe: &exe,
+        jobs,
+        opts,
+        worker_memory,
+        started,
+        part_of,
+    };
     let codes: Vec<Option<i32>> = std::thread::scope(|s| {
         let shares: Vec<_> = (0..jobs)
             .map(|i| {
@@ -184,8 +237,8 @@ pub(crate) fn supervise(
                     .skip(i as usize)
                     .step_by(jobs as usize)
                     .collect();
-                let exe = &exe;
-                s.spawn(move || run_share(exe, i, jobs, &share, opts, started, part_of))
+                let run = &run;
+                s.spawn(move || run_share(run, i, &share))
             })
             .collect();
         shares

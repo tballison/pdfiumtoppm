@@ -21,6 +21,19 @@ limitations under the License.
 - Linux: the default `-max-memory` (4096 MiB or half of memory) counts the
   process's cgroup limit, so in a container it is half of the container's
   memory, not of the host's. `-v` prints the default it would use.
+- `-j`: the default `-max-memory` is now shared between the processes, on any
+  machine and not only in a container: half of memory divided by their number,
+  at most 4096 MiB and at least 512 MiB each. This lowers the default: on
+  8 GiB, `-j 4` gave each process 4096 MiB and now gives 1024, so a very large
+  page that rendered before can be skipped as `memory` (exit 4). A
+  `-max-memory` you give is still per process and unchanged.
+- `-j` above 1 renders in a supervised process even when one page is selected,
+  so a crash on it is recorded as `crashed` in the manifest like any other.
+- `-j`: a process that dies between pages no longer has its last finished page
+  recorded as `crashed`; one that dies before its first page is reported;
+  a kill by signal names the signal. Warnings from the command line print once.
+- The bump-pdfium workflow fails when its script fails. It had reported
+  "nothing to bump".
 - README: `-j` writes the same pages as one process, but a page's pixels can
   differ slightly, as they can between any two runs that render different
   pages first. 0.4.0's notes said the files were the same.

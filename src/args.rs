@@ -47,7 +47,7 @@ Limits and speed:
                          Windows; unsupported elsewhere); exit 4 if hit (default:
                          4096 or half of RAM, whichever is lower; 0 disables; on
                          Linux a crash far below the limit exits 99 instead);
-                         with -j, for each process
+                         with -j, for each process, which share the default
   + -max-time <fp>     : wall-clock limit in seconds for the whole run; exit 5 if hit
   + -j <int>           : render with up to this many processes, never more than
                          there are pages (default 1; needs <image-root>)
@@ -273,7 +273,8 @@ pub(crate) fn parse_args() -> Opts {
     if jobs > 1 && positional.len() < 2 {
         usage_err("-j needs <image-root>: several processes cannot share stdout");
     }
-    if jpegopt.is_some() && !jpeg {
+    // once, from the supervisor
+    if jpegopt.is_some() && !jpeg && worker.is_none() {
         eprintln!("Warning: -jpegopt only valid with jpeg output.");
     }
     let jpeg = jpeg

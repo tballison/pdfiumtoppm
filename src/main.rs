@@ -54,7 +54,8 @@ fn main() {
     if let Some(t) = opts.max_time {
         start_watchdog(t, opts.elapsed);
     }
-    opts.max_memory = resolve_max_memory(opts.max_memory, physical_memory());
+    let given_memory = opts.max_memory;
+    opts.max_memory = resolve_max_memory(given_memory, physical_memory(), 1);
     if let Some(m) = opts.max_memory {
         limit_memory(m); // before libpdfium is loaded, so its allocations count
     }
@@ -154,14 +155,27 @@ fn main() {
                 .collect()
         }
         None => {
-            let jobs = opts.jobs.min(pages.len() as u32);
-            if jobs > 1 {
+            // -j above 1 always supervises, even one page: a crash is then reported the same way
+            if opts.jobs > 1 {
                 drop(doc);
+                let jobs = opts.jobs.min(pages.len() as u32);
+                // the workers share the default; a limit the user gave reaches them as given
+                let worker_memory = match given_memory {
+                    None => resolve_max_memory(None, physical_memory(), jobs),
+                    Some(_) => None,
+                };
                 let part_of = |pg| {
                     let root = opts.root.as_deref()?;
-                    Some(out_name(root, pg, n_pages, ext, false) + ".part")
+                    Some(out_name(root, pg, n_pages, ext, opts.singlefile) + ".part")
                 };
-                exit(supervise(jobs, &pages, &opts, started, &part_of));
+                exit(supervise(
+                    jobs,
+                    &pages,
+                    &opts,
+                    worker_memory,
+                    started,
+                    &part_of,
+                ));
             }
         }
     }
@@ -230,6 +244,10 @@ fn main() {
         }
         rec.ms = Some(start.elapsed().as_millis());
         record(&rec);
+        if opts.worker.is_some() {
+            // a death from here on is not this page's
+            let _ = writeln!(std::io::stdout(), "done");
+        }
     }
     if opts.worker.is_some() {
         let _ = writeln!(std::io::stdout(), "end");
