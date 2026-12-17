@@ -32,6 +32,14 @@ limitations under the License.
 - `-j`: a process that dies between pages no longer has its last finished page
   recorded as `crashed`; one that dies before its first page is reported;
   a kill by signal names the signal. Warnings from the command line print once.
+- `-manifest`: a run that ends early (`-max-time`, a failed write, a `-j`
+  process that could not start) now writes a `skipped` line for each page it
+  did not reach, so the manifest names every page of the run. A reader that
+  rejects an unknown `status` needs to accept `skipped`. Not after a crash
+  without `-j`, and only when the manifest is a regular file.
+- `-max-time` could hit between a page's file being written and its manifest
+  line, leaving a finished file recorded as `timeout`. A page is now either
+  in progress or has its line.
 - The bump-pdfium workflow fails when its script fails. It had reported
   "nothing to bump".
 - README: `-j` writes the same pages as one process, but a page's pixels can

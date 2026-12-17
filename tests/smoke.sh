@@ -106,6 +106,10 @@ grep -q '^{"page":5,"status":"crashed",' "$W/jc.jsonl" || fail "-j manifest shou
 "$B" -r 72 -j 2 -pages 5 -test-crash-page 5 -manifest "$W/j1.jsonl" "$T/twelve.pdf" "$W/j1" 2>/dev/null && rc=0 || rc=$?
 [ "$rc" = 99 ] || fail "-j with one page and a dead worker should exit 99 (got $rc)"
 grep -q '^{"page":5,"status":"crashed",' "$W/j1.jsonl" || fail "-j with one page should still record the crash"
+# workers that die before any page: the supervisor still accounts for every page
+"$B" -r 72 -j 2 -test-crash-page 0 -manifest "$W/j0.jsonl" "$T/twelve.pdf" "$W/j0" 2>/dev/null && rc=0 || rc=$?
+[ "$rc" = 99 ] && [ "$(grep -c '"status":"skipped"}$' "$W/j0.jsonl")" = 12 ] || fail "-j should record pages no worker reached as skipped (rc $rc)"
+[ "$(sort "$W/jc.jsonl" | uniq -d | wc -l | tr -d ' ')" = 0 ] && ! grep -q skipped "$W/jc.jsonl" || fail "-j should add no skipped line for a page that has one"
 [ "$("$B" -r 72 -j 2 -singlefile "$T/twelve.pdf" "$W/js" 2>&1 | grep -c 'Single file')" = 1 ] || fail "-j with -singlefile should warn once"
 cmp -s "$W/p-01.ppm" "$W/js.ppm" || fail "-j with -singlefile should write the first page"
 [ "$("$B" -r 72 -j 3 -jpegopt quality=5 "$T/twelve.pdf" "$W/jw" 2>&1 | grep -c jpegopt)" = 1 ] || fail "-j should warn once, not once per process"
@@ -170,7 +174,8 @@ fi
 # a reader that never reads stalls page 1's write, so the limit always hits there
 { "$B" -max-time 1 -r 300 -manifest "$W/mt.jsonl" "$T/twelve.pdf" 2>"$W/mt.err" && rc=0 || rc=$?; echo $rc >"$W/mt.rc"; } | { sleep 3; }
 [ "$(cat "$W/mt.rc")" = 5 ] && grep -q "max-time 1s exceeded during page 1" "$W/mt.err" || fail "-max-time should exit 5 during page 1 (rc $(cat "$W/mt.rc"))"
-[ "$(cat "$W/mt.jsonl")" = '{"page":1,"status":"timeout"}' ] || fail "manifest should record the timed-out page"
+[ "$(head -n 1 "$W/mt.jsonl")" = '{"page":1,"status":"timeout"}' ] || fail "manifest should record the timed-out page"
+[ "$(wc -l < "$W/mt.jsonl" | tr -d ' ')" = 12 ] && [ "$(grep -c '"status":"skipped"}$' "$W/mt.jsonl")" = 11 ] || fail "manifest should record the pages after a timeout as skipped"
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) ;; *)
   # opening a FIFO for writing blocks, stalling page 1 with its .part in place
   mkfifo "$W/ff-01.ppm.part"

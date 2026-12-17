@@ -22,8 +22,8 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use crate::args::Opts;
-use crate::limits::{hard_exit, CURRENT_PART, SUPERVISING};
-use crate::manifest::{record, PageRecord};
+use crate::limits::{hard_exit, lock_part, SUPERVISING};
+use crate::manifest::{record, record_skipped, PageRecord};
 use crate::{
     EXIT_MEMORY, EXIT_OPEN_OUTPUT, EXIT_OTHER, EXIT_TIME, WORKER_ALL_FAILED, WORKER_SOME_FAILED,
 };
@@ -39,7 +39,7 @@ pub(crate) fn exit_with_supervisor() {
                 _ => break,
             }
         }
-        let part = CURRENT_PART.lock().unwrap_or_else(|e| e.into_inner());
+        let part = lock_part();
         if let Some(p) = part.as_deref() {
             let _ = std::fs::remove_file(p);
         }
@@ -246,6 +246,8 @@ pub(crate) fn supervise(
             .flat_map(|h| h.join().unwrap_or_else(|_| vec![None]))
             .collect()
     });
+    // every worker is gone: what has no line now never will
+    drop(record_skipped());
     merge_exit(&codes, opts.strict)
 }
 

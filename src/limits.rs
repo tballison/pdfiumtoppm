@@ -15,10 +15,10 @@
 //! `-max-memory` and `-max-time`, and the state a limit needs when it ends the process.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::manifest::{record, PageRecord};
+use crate::manifest::{record, record_skipped, PageRecord};
 use crate::EXIT_TIME;
 
 // what each platform's limit_memory needs
@@ -257,9 +257,18 @@ pub(crate) fn limit_memory(mib: u64) {
     }
 }
 
+// 0 between pages
 pub(crate) static CURRENT_PAGE: AtomicU32 = AtomicU32::new(0);
 
+// also what a page holds from its file's rename to its manifest line, so
+// -max-time cannot land between them and call a written page a timeout
 pub(crate) static CURRENT_PART: Mutex<Option<String>> = Mutex::new(None);
+
+pub(crate) type PartGuard = MutexGuard<'static, Option<String>>;
+
+pub(crate) fn lock_part() -> PartGuard {
+    CURRENT_PART.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub(crate) static SUPERVISING: AtomicBool = AtomicBool::new(false);
 
@@ -272,12 +281,12 @@ pub(crate) fn start_watchdog(secs: f64, elapsed: f64) {
         if SUPERVISING.load(Ordering::SeqCst) {
             return;
         }
-        let part = CURRENT_PART.lock().unwrap_or_else(|e| e.into_inner());
+        let part = lock_part();
         if let Some(p) = part.as_deref() {
             let _ = std::fs::remove_file(p);
         }
         match CURRENT_PAGE.load(Ordering::SeqCst) {
-            0 => eprintln!("Error: -max-time {secs}s exceeded before rendering"),
+            0 => eprintln!("Error: -max-time {secs}s exceeded with no page in progress"),
             pg => {
                 eprintln!("Error: -max-time {secs}s exceeded during page {pg}");
                 record(&PageRecord {
@@ -287,6 +296,7 @@ pub(crate) fn start_watchdog(secs: f64, elapsed: f64) {
                 });
             }
         }
+        let _held = record_skipped();
         hard_exit(EXIT_TIME);
     });
 }
