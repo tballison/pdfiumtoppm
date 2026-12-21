@@ -312,7 +312,7 @@ Dynamically loaded, not embedded (`libpdfium.so` on Linux,
 the system library path. On failure the error lists every location tried.
 
 ```sh
-mkdir -p pdfium && curl -sL https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8206/pdfium-linux-x64.tgz | tar xz -C pdfium
+mkdir -p pdfium && curl -sL https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8218/pdfium-linux-x64.tgz | tar xz -C pdfium
 PDFIUM_PATH=pdfium/lib pdfiumtoppm -png -r 300 -scale-to 4096 -gray in.pdf out
 ```
 
@@ -333,7 +333,7 @@ and the version shown is the file's, or `unknown`.
 
 Tested and pinned (CI, release archives) to
 [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries/releases)
-`chromium/8206`.
+`chromium/8218`.
 
 ## Build
 

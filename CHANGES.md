@@ -45,6 +45,7 @@ limitations under the License.
 - README: `-j` writes the same pages as one process, but a page's pixels can
   differ slightly, as they can between any two runs that render different
   pages first. 0.4.0's notes said the files were the same.
+- pdfium-binaries `chromium/8218` (PDFium 161.0.8218.0).
 
 ## 0.4.0
 
