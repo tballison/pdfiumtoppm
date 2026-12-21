@@ -183,6 +183,30 @@ case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) ;; *)
   [ "$rc" = 5 ] && [ ! -e "$W/ff-01.ppm.part" ] && [ ! -e "$W/ff-01.ppm" ] || fail "-max-time should remove the page in progress (rc $rc)"
 esac
 "$B" -max-time 60 -r 72 -f 1 -l 1 "$T/twelve.pdf" "$W/mt60" || fail "-max-time should not fire early"
+
+# -max-page-time: the same stalled write, timed as page 1's
+{ "$B" -max-page-time 1 -r 300 -manifest "$W/pt.jsonl" "$T/twelve.pdf" 2>"$W/pt.err" && rc=0 || rc=$?; echo $rc >"$W/pt.rc"; } | { sleep 3; }
+[ "$(cat "$W/pt.rc")" = 5 ] && grep -q "page 1: -max-page-time 1s exceeded" "$W/pt.err" || fail "-max-page-time should exit 5 on page 1 (rc $(cat "$W/pt.rc"))"
+[ "$(head -n 1 "$W/pt.jsonl")" = '{"page":1,"status":"timeout","error":"-max-page-time 1s exceeded"}' ] || fail "manifest should record the page -max-page-time ended"
+[ "$(grep -c '"status":"skipped"}$' "$W/pt.jsonl")" = 11 ] || fail "manifest should record the pages after -max-page-time as skipped"
+"$B" -max-page-time 0 -r 72 -f 1 -l 1 "$T/twelve.pdf" "$W/pt0" || fail "-max-page-time 0 should disable the limit"
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) ;; *)
+  # with -j only the stalled page is lost: its process is replaced and the rest render
+  mkfifo "$W/jt-05.ppm.part"
+  "$B" -max-page-time 1 -r 72 -j 2 -manifest "$W/jt.jsonl" "$T/twelve.pdf" "$W/jt" 2>"$W/jt.err" && rc=0 || rc=$?
+  jt_pages=("$W"/jt-*.ppm)
+  [ "$rc" = 5 ] && [ "${#jt_pages[@]}" = 11 ] && [ ! -e "$W/jt-05.ppm" ] && [ ! -e "$W/jt-05.ppm.part" ] || fail "-j should lose only the page -max-page-time ended (rc $rc)"
+  [ "$(wc -l < "$W/jt.jsonl" | tr -d ' ')" = 12 ] && [ "$(grep -c '"status":"ok"' "$W/jt.jsonl")" = 11 ] && grep -q '^{"page":5,"status":"timeout","error":"-max-page-time 1s exceeded"}$' "$W/jt.jsonl" || fail "-j manifest should record the one page -max-page-time ended"
+  [ "$(grep -c . "$W/jt.err")" = 1 ] || fail "-j should report a page's time limit once: $(cat "$W/jt.err")"
+  # a PDF that never finishes opening: nothing has written the FIFO
+  mkfifo "$W/never.pdf"
+  "$B" -max-page-time 1 "$W/never.pdf" "$W/nv" 2>"$W/nv.err" && rc=0 || rc=$?
+  [ "$rc" = 5 ] && grep -q "max-page-time 1s exceeded opening the document" "$W/nv.err" || fail "-max-page-time should bound opening the PDF (rc $rc: $(cat "$W/nv.err"))"
+esac
+for bad in "-max-page-time -1" "-max-page-time nan" "-max-page-time x"; do
+  "$B" $bad "$T/twelve.pdf" "$W/x" 2>/dev/null && rc=0 || rc=$?
+  [ "$rc" = 99 ] || fail "'$bad' should exit 99 (got $rc)"
+done
 for bad in "-max-time 0" "-max-time -1" "-max-time nan" "-max-time x"; do
   "$B" $bad "$T/twelve.pdf" "$W/x" 2>/dev/null && rc=0 || rc=$?
   [ "$rc" = 99 ] || fail "'$bad' should exit 99 (got $rc)"

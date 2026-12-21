@@ -18,6 +18,16 @@ limitations under the License.
 
 ## Unreleased
 
+- `-max-page-time <seconds>`: a time limit for each page, on by default at
+  300. Until now nothing was timed unless `-max-time` was given, so a PDF
+  that stalled the renderer held the process forever. A page over the limit
+  is recorded as `timeout` and the run exits 5; with `-j` only that page is
+  lost and the rest still render. Opening and closing the PDF are timed the
+  same way. This changes the default: a run with a page that legitimately
+  takes over five minutes, or whose output reader pauses that long, now ends
+  there; `-max-page-time 0` restores the old behaviour.
+- The time limits' thread no longer costs 64 MiB of the `-max-memory` address
+  space on Linux (glibc reserved a second malloc arena for it).
 - A page that ran out of memory inside PDFium could leave the process waiting
   forever at the `-max-memory` limit instead of exiting 4; only `-max-time`
   ended it. Releases 0.2.1 through 0.4.0 are affected. The process now exits 4
