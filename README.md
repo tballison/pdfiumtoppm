@@ -31,8 +31,9 @@ pdfiumtoppm -png -r 150 -pages 3,7,12-40 -j 4 -manifest out.jsonl in.pdf out
 ```
 
 What it is for: page images for OCR and other pipelines, from PDFs that may be
-hostile. `-max-time`, `-max-pixels` and `-max-pages` keep such a PDF from
-running forever, rendering an enormous image, or rendering page after page.
+hostile. `-max-page-time`, `-max-time`, `-max-pixels` and `-max-pages` keep
+such a PDF from running forever, rendering an enormous image, or rendering
+page after page; by default no page gets more than five minutes.
 On Linux and Windows it also defends against running out of memory: by
 default each process is capped (`-max-memory`), so a PDF that asks for too
 much costs that page, or at worst that run, not the machine. With `-j` on a
@@ -87,6 +88,9 @@ Limits and speed
                         (Linux/Windows only; default 4096 or half of RAM,
                         whichever is lower; 0 = none)
   + -max-time <fp>      wall-clock limit in seconds for the whole run; exit 5
+  + -max-page-time <fp> wall-clock limit in seconds for each page, and for
+                        opening and closing the PDF; exit 5 (default 300;
+                        0 = none)
   + -j <int>            render with up to this many processes (default 1)
 
 Reporting
@@ -130,6 +134,9 @@ is always in a process apart from the first, even for one page. What changes:
   ahead of memory in use, so a very large page may need `-max-memory` raised.
 - `-max-time` still bounds the whole run; every page in progress is recorded
   as `timeout`, and the pages not reached as `skipped`.
+- `-max-page-time` ends only the process on that page: the page is recorded
+  as `timeout`, a new process renders the rest of its share, and the run
+  exits 5. Without `-j` it ends the run at that page.
 - The exit code is the one a single process would give for the same pages; if
   the processes disagree, 5 wins over 4, then 2, then 99.
 - If a process dies on a page (a PDFium crash), that page is lost and recorded
@@ -157,7 +164,7 @@ disk. PNGs carry a pHYs chunk and JPEGs a JFIF density with the effective DPI, a
 without it).
 Exit codes as `pdftoppm`: 0 ok, 1 could not open PDF, 2 could not write, 99
 other (including an empty page range); plus, ours, 4 when `-max-memory` was
-hit and 5 when `-max-time` was.
+hit and 5 when `-max-time` or `-max-page-time` was.
 
 `-manifest <path>` writes one JSON object per line for each page of the run,
 appended and flushed as the page finishes, so a crash or `-max-time` still
@@ -171,9 +178,9 @@ leaves every earlier record:
 ```
 
 `status` is `ok`, `failed`, `memory` (over `-max-memory`), `timeout` (the
-page in progress when `-max-time` hit), `skipped` (the run ended before
+page in progress when `-max-time` or `-max-page-time` hit), `skipped` (the run ended before
 reaching the page), or, with `-j`, `crashed` (the page a process died on).
-When a run ends early (`-max-time`, a failed write, or with `-j` a process
+When a run ends early (a time limit, a failed write, or with `-j` a process
 that could not start or go on), each page it did not reach gets a `skipped`
 line, so the manifest names every page of the run. Two exceptions: a crash
 without `-j` ends the process before it can write them, and they need the
@@ -189,7 +196,16 @@ pages already written are complete, the page in progress is removed, and
 stderr names it. Unlike an external `timeout`, it works the same on Windows
 and leaves no `.part` behind.
 
-`-max-pages`, `-max-pixels`, `-max-memory`, and `-max-time` are additions for untrusted
+`-max-page-time` is the same clock restarted for each page, and it is on by
+default at 300 seconds: a PDF can stall a renderer on one page, and few
+callers set a limit for the whole run. A page's time is its render, encode
+and write, so a reader that stops reading the output for that long counts
+too. The limit also covers opening the PDF (finding its pages) and closing
+it, which are the other times PDFium is at work. Without `-j` the run ends
+at that page, as with `-max-time`; with `-j` only that page is lost.
+`-max-page-time 0` turns it off.
+
+`-max-pages`, `-max-pixels`, `-max-memory`, `-max-time` and `-max-page-time` are additions for untrusted
 input. `-scale-to` matches `pdftoppm`, including enlarging; `-max-pixels`
 only ever downscales. `-max-memory` sets `RLIMIT_AS` on Linux and a Job Object
 commit limit on Windows before the pdfium library is loaded. It is not

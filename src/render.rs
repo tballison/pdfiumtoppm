@@ -318,6 +318,7 @@ mod tests {
             max_pixels,
             max_memory: None,
             max_time: None,
+            max_page_time: None,
             png: false,
             png_compress: 1,
             jpeg: None,

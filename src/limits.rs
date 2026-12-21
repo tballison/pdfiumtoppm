@@ -12,20 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `-max-memory` and `-max-time`, and the state a limit needs when it ends the process.
+//! `-max-memory`, `-max-time` and `-max-page-time`, and the state a limit needs when it ends the process.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::manifest::{record, record_skipped, PageRecord};
-use crate::EXIT_TIME;
+use crate::{EXIT_TIME, WORKER_PAGE_TIMEOUT};
 
 // what each platform's limit_memory needs
+#[cfg(target_os = "linux")]
+use crate::EXIT_MEMORY;
 #[cfg(not(any(windows, target_os = "linux")))]
 use {crate::args::usage_err, std::env};
-#[cfg(target_os = "linux")]
-use {crate::EXIT_MEMORY, std::sync::atomic::AtomicU64};
 #[cfg(any(windows, target_os = "linux"))]
 use {crate::EXIT_OTHER, std::process::exit};
 
@@ -257,11 +257,27 @@ pub(crate) fn limit_memory(mib: u64) {
     }
 }
 
-// 0 between pages
-pub(crate) static CURRENT_PAGE: AtomicU32 = AtomicU32::new(0);
+// the page in progress: 0 between pages, OPENING until the document is open, CLOSING after the last
+pub(crate) static CURRENT_PAGE: AtomicU32 = AtomicU32::new(OPENING);
+pub(crate) const OPENING: u32 = u32::MAX;
+pub(crate) const CLOSING: u32 = u32::MAX - 1;
+
+static STARTED: OnceLock<Instant> = OnceLock::new();
+// when CURRENT_PAGE began, in ms since STARTED
+static PAGE_BEGAN_MS: AtomicU64 = AtomicU64::new(0);
+
+fn since_start() -> Duration {
+    STARTED.get().map_or(Duration::ZERO, Instant::elapsed)
+}
+
+pub(crate) fn begin_page(pg: u32) {
+    // the time first: the watchdog reads the page, then the time
+    PAGE_BEGAN_MS.store(since_start().as_millis() as u64, Ordering::SeqCst);
+    CURRENT_PAGE.store(pg, Ordering::SeqCst);
+}
 
 // also what a page holds from its file's rename to its manifest line, so
-// -max-time cannot land between them and call a written page a timeout
+// a time limit cannot land between them and call a written page a timeout
 pub(crate) static CURRENT_PART: Mutex<Option<String>> = Mutex::new(None);
 
 pub(crate) type PartGuard = MutexGuard<'static, Option<String>>;
@@ -272,33 +288,96 @@ pub(crate) fn lock_part() -> PartGuard {
 
 pub(crate) static SUPERVISING: AtomicBool = AtomicBool::new(false);
 
-// pdfium cannot abort a render, so the only way out of a stuck page is ending the process
-pub(crate) fn start_watchdog(secs: f64, elapsed: f64) {
-    std::thread::spawn(move || {
-        let left = (secs - elapsed).max(0.0);
-        std::thread::sleep(Duration::try_from_secs_f64(left).unwrap_or(Duration::ZERO));
-        // the workers were told the time already used and report their own pages
+// pdfium cannot abort a render, so the only way out of a stuck page is ending the process.
+// `run`: -max-time less `elapsed`, for the whole run; `page`: -max-page-time, for each page
+// and for opening and closing the document: every stretch PDFium works in.
+pub(crate) fn start_watchdog(
+    started: Instant,
+    run: Option<f64>,
+    elapsed: f64,
+    page: Option<f64>,
+    worker: bool,
+) {
+    let _ = STARTED.set(started);
+    // a small stack: it counts against -max-memory
+    let watchdog = std::thread::Builder::new().stack_size(256 << 10);
+    let spawned = watchdog.spawn(move || loop {
+        // the workers were told the time already used and time their own pages
         if SUPERVISING.load(Ordering::SeqCst) {
             return;
         }
+        let now = since_start().as_secs_f64();
+        let pg = CURRENT_PAGE.load(Ordering::SeqCst);
+        let run_at = run.map(|s| (s - elapsed).max(0.0));
+        let page_at = page
+            .filter(|_| pg != 0)
+            .map(|p| PAGE_BEGAN_MS.load(Ordering::SeqCst) as f64 / 1000.0 + p);
+        let run_due = run_at.is_some_and(|t| now >= t);
+        if !run_due && !page_at.is_some_and(|t| now >= t) {
+            let next = [run_at, page_at].into_iter().flatten().fold(0.1, f64::min);
+            let nap = (next - now).clamp(0.001, 0.1);
+            std::thread::sleep(Duration::from_secs_f64(nap));
+            continue;
+        }
         let part = lock_part();
+        let now_pg = CURRENT_PAGE.load(Ordering::SeqCst);
+        if !run_due && now_pg != pg {
+            // the page got its manifest line first
+            continue;
+        }
         if let Some(p) = part.as_deref() {
             let _ = std::fs::remove_file(p);
         }
-        match CURRENT_PAGE.load(Ordering::SeqCst) {
-            0 => eprintln!("Error: -max-time {secs}s exceeded with no page in progress"),
-            pg => {
-                eprintln!("Error: -max-time {secs}s exceeded during page {pg}");
-                record(&PageRecord {
-                    page: pg,
-                    status: "timeout",
-                    ..Default::default()
-                });
+        let timeout = |error| {
+            record(&PageRecord {
+                page: now_pg,
+                status: "timeout",
+                error,
+                ..Default::default()
+            })
+        };
+        if let (true, Some(secs)) = (run_due, run) {
+            match now_pg {
+                0 | OPENING | CLOSING => {
+                    eprintln!("Error: -max-time {secs}s exceeded with no page in progress")
+                }
+                pg => {
+                    eprintln!("Error: -max-time {secs}s exceeded during page {pg}");
+                    timeout(None);
+                }
+            }
+        } else {
+            let msg = format!("-max-page-time {}s exceeded", page.unwrap_or(0.0));
+            if now_pg == OPENING {
+                eprintln!("Error: {msg} opening the document");
+            } else if now_pg == CLOSING {
+                eprintln!("Error: {msg} closing the document");
+            } else {
+                eprintln!("Error: page {now_pg}: {msg}");
+                timeout(Some(&msg));
+                if worker {
+                    // only this page is lost: the supervisor starts a process for the rest
+                    hard_exit(WORKER_PAGE_TIMEOUT);
+                }
             }
         }
         let _held = record_skipped();
         hard_exit(EXIT_TIME);
     });
+    if let Err(e) = spawned {
+        eprintln!("Error: could not start the time limit's thread: {e}");
+        std::process::exit(crate::EXIT_OTHER);
+    }
+}
+
+/// Keep malloc to one arena: glibc reserves 64 MiB of address space for each further thread's
+/// own, and `-max-memory` counts address space.
+pub(crate) fn one_malloc_arena() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: a documented tunable, set before any other thread exists
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 1);
+    }
 }
 
 // skip atexit and static destructors: pdfium is still running on the main thread

@@ -29,7 +29,8 @@ use std::time::Instant;
 use crate::args::parse_args;
 use crate::library::bind_pdfium;
 use crate::limits::{
-    limit_memory, lock_part, physical_memory, resolve_max_memory, start_watchdog, CURRENT_PAGE,
+    begin_page, hard_exit, limit_memory, lock_part, one_malloc_arena, physical_memory,
+    resolve_max_memory, start_watchdog, CLOSING, CURRENT_PAGE,
 };
 use crate::manifest::{record, record_skipped, PageRecord, MANIFEST, SELECTED};
 use crate::render::{out_name, page_range, render_page, select_pages, write_image, PageError};
@@ -39,20 +40,29 @@ use crate::supervise::{exit_with_supervisor, supervise};
 const EXIT_OPEN_PDF: i32 = 1;
 const EXIT_OPEN_OUTPUT: i32 = 2;
 const EXIT_MEMORY: i32 = 4; // ours: -max-memory was hit
-const EXIT_TIME: i32 = 5; // ours: -max-time was hit
+const EXIT_TIME: i32 = 5; // ours: -max-time or -max-page-time was hit
 const EXIT_OTHER: i32 = 99;
 // a -j worker to its supervisor only: pages failed, and whether any rendered
 const WORKER_SOME_FAILED: i32 = 10;
 const WORKER_ALL_FAILED: i32 = 11;
+// and: -max-page-time ended it on a page it has recorded; the rest of its share is still to do
+const WORKER_PAGE_TIMEOUT: i32 = 12;
 
 fn main() {
     let started = Instant::now();
+    one_malloc_arena();
     let mut opts = parse_args();
     if opts.worker.is_some() {
         exit_with_supervisor();
     }
-    if let Some(t) = opts.max_time {
-        start_watchdog(t, opts.elapsed);
+    if opts.max_time.is_some() || opts.max_page_time.is_some() {
+        start_watchdog(
+            started,
+            opts.max_time,
+            opts.elapsed,
+            opts.max_page_time,
+            opts.worker.is_some(),
+        );
     }
     let given_memory = opts.max_memory;
     opts.max_memory = resolve_max_memory(given_memory, physical_memory(), 1);
@@ -95,6 +105,8 @@ fn main() {
     };
 
     let n_pages = doc.pages().len() as u32;
+    // open: from here -max-page-time times pages
+    CURRENT_PAGE.store(0, Ordering::SeqCst);
     let mut pages: Vec<u32> = match &opts.pages {
         Some(ranges) => {
             if opts.worker.is_none() && ranges.last().is_some_and(|r| r.1 > n_pages) {
@@ -166,6 +178,7 @@ fn main() {
         None => {
             // -j above 1 always supervises, even one page: a crash is then reported the same way
             if opts.jobs > 1 {
+                begin_page(CLOSING);
                 drop(doc);
                 let jobs = opts.jobs.min(pages.len() as u32);
                 // the workers share the default; a limit the user gave reaches them as given
@@ -177,7 +190,8 @@ fn main() {
                     let root = opts.root.as_deref()?;
                     Some(out_name(root, pg, n_pages, ext, opts.singlefile) + ".part")
                 };
-                exit(supervise(
+                // not exit: PDFium's teardown would run with no one timing it
+                hard_exit(supervise(
                     jobs,
                     &pages,
                     &opts,
@@ -195,7 +209,7 @@ fn main() {
         std::process::abort();
     }
     for pg in pages {
-        CURRENT_PAGE.store(pg, Ordering::SeqCst);
+        begin_page(pg);
         if opts.worker.is_some() {
             // tells the supervisor which page to blame if this process dies
             let _ = writeln!(std::io::stdout(), "{pg}");
@@ -271,6 +285,8 @@ fn main() {
     if opts.worker.is_some() {
         let _ = writeln!(std::io::stdout(), "end");
     }
+    // PDFium's teardown is timed like a page
+    begin_page(CLOSING);
     if oom > 0 {
         eprintln!("Error: {oom} page(s) skipped for -max-memory");
         exit(EXIT_MEMORY);

@@ -24,7 +24,7 @@ sandbox).
 Crashes, hangs, and excessive memory or CPU use
 on malicious input are therefore **not** security issues here. `-max-pages` and
 `-max-pixels` bound output size, `-max-memory` bounds address space (exit 4 when hit;
-Linux and Windows only), and `-max-time` bounds the run (exit 5). Under `-max-memory`, a fatal signal is classified as
+Linux and Windows only), `-max-time` bounds the run and `-max-page-time` each page (exit 5; the latter on by default). Under `-max-memory`, a fatal signal is classified as
 out-of-memory (exit 4) or crash (exit 99) by how full the address space was;
 that is a heuristic, so a crash reported as exit 4 may still be a PDFium
 bug worth a sample.

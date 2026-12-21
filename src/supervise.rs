@@ -25,7 +25,8 @@ use crate::args::Opts;
 use crate::limits::{hard_exit, lock_part, SUPERVISING};
 use crate::manifest::{record, record_skipped, PageRecord};
 use crate::{
-    EXIT_MEMORY, EXIT_OPEN_OUTPUT, EXIT_OTHER, EXIT_TIME, WORKER_ALL_FAILED, WORKER_SOME_FAILED,
+    EXIT_MEMORY, EXIT_OPEN_OUTPUT, EXIT_OTHER, EXIT_TIME, WORKER_ALL_FAILED, WORKER_PAGE_TIMEOUT,
+    WORKER_SOME_FAILED,
 };
 
 // the supervisor holds a worker's stdin open and never writes: EOF means it is gone
@@ -51,6 +52,10 @@ pub(crate) fn exit_with_supervisor() {
 /// The run's exit code from its workers' (`None`: killed by a signal).
 fn merge_exit(codes: &[Option<i32>], strict: bool) -> i32 {
     let has = |c: i32| codes.contains(&Some(c));
+    // a page's time limit is a time limit
+    if has(WORKER_PAGE_TIMEOUT) {
+        return EXIT_TIME;
+    }
     for c in [EXIT_TIME, EXIT_MEMORY, EXIT_OPEN_OUTPUT] {
         if has(c) {
             return c;
@@ -76,7 +81,7 @@ fn died_on(
     last: Option<u32>,
     share: &[u32],
 ) -> Option<(u32, bool)> {
-    // a timeout or a failed write ends the whole run
+    // -max-time or a failed write ends the whole run
     if ended || matches!(code, Some(EXIT_TIME | EXIT_OPEN_OUTPUT)) {
         return None;
     }
@@ -171,7 +176,9 @@ fn run_share(run: &Run, i: u32, share: &[u32]) -> Vec<Option<i32>> {
             }
             return codes;
         };
-        if in_page {
+        if code == Some(WORKER_PAGE_TIMEOUT) {
+            // -max-page-time: the worker reported and recorded its page
+        } else if in_page {
             eprintln!("Error: page {pg}: {msg}");
             if let Some(part) = part_of(pg) {
                 let _ = std::fs::remove_file(part);
@@ -276,6 +283,11 @@ mod tests {
         assert_eq!(died_on(None, false, Some(10), &share), Some((10, false)));
         // before any page: a restart would do the same
         assert_eq!(died_on(Some(EXIT_OTHER), false, None, &share), None);
+        // a page's time limit loses the page, not the share
+        assert_eq!(
+            died_on(Some(WORKER_PAGE_TIMEOUT), false, Some(4), &share),
+            Some((4, true))
+        );
         // the run is over
         assert_eq!(died_on(Some(EXIT_TIME), false, Some(4), &share), None);
         assert_eq!(
@@ -303,6 +315,14 @@ mod tests {
             EXIT_OPEN_OUTPUT
         );
         assert_eq!(merge_exit(&[ok, Some(EXIT_OTHER)], false), EXIT_OTHER);
+        assert_eq!(
+            merge_exit(&[ok, Some(WORKER_PAGE_TIMEOUT), ok], false),
+            EXIT_TIME
+        );
+        assert_eq!(
+            merge_exit(&[Some(EXIT_MEMORY), Some(WORKER_PAGE_TIMEOUT)], false),
+            EXIT_TIME
+        );
         assert_eq!(merge_exit(&[ok, Some(EXIT_OPEN_PDF)], false), EXIT_OTHER);
         assert_eq!(merge_exit(&[ok, None], false), EXIT_OTHER);
     }

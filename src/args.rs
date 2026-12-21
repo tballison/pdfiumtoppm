@@ -49,6 +49,8 @@ Limits and speed:
                          Linux a crash far below the limit exits 99 instead);
                          with -j, for each process, which share the default
   + -max-time <fp>     : wall-clock limit in seconds for the whole run; exit 5 if hit
+  + -max-page-time <fp>: wall-clock limit in seconds for each page, and for opening
+                         and closing the PDF; exit 5 if hit (default 300; 0 disables)
   + -j <int>           : render with up to this many processes, never more than
                          there are pages (default 1; needs <image-root>)
 Reporting:
@@ -78,6 +80,8 @@ pub(crate) struct Opts {
     pub(crate) max_pixels: Option<u64>,
     pub(crate) max_memory: Option<u64>,
     pub(crate) max_time: Option<f64>,
+    // None: -max-page-time 0
+    pub(crate) max_page_time: Option<f64>,
     pub(crate) png: bool,
     pub(crate) png_compress: u8,
     pub(crate) jpeg: Option<JpegOpts>,
@@ -156,6 +160,7 @@ pub(crate) fn parse_args() -> Opts {
     let mut max_pixels = None;
     let mut max_memory = None;
     let mut max_time = None;
+    let mut max_page_time: f64 = 300.0;
     let mut png = false;
     let mut png_compress: u8 = 1;
     let mut jpeg = false;
@@ -199,6 +204,9 @@ pub(crate) fn parse_args() -> Opts {
                 max_pixels = Some(num(&value(&mut args, "-max-pixels"), "-max-pixels"))
             }
             "-max-time" => max_time = Some(num(&value(&mut args, "-max-time"), "-max-time")),
+            "-max-page-time" => {
+                max_page_time = num(&value(&mut args, "-max-page-time"), "-max-page-time")
+            }
             "-max-memory" => {
                 max_memory = Some(num(&value(&mut args, "-max-memory"), "-max-memory"))
             }
@@ -258,6 +266,9 @@ pub(crate) fn parse_args() -> Opts {
     if max_time.is_some_and(|t: f64| !(t > 0.0 && t.is_finite())) {
         usage_err("-max-time must be a positive number");
     }
+    if !(max_page_time >= 0.0 && max_page_time.is_finite()) {
+        usage_err("-max-page-time must be zero or a positive number");
+    }
     if png_compress > 9 {
         usage_err("-png-compress must be 0-9");
     }
@@ -300,6 +311,7 @@ pub(crate) fn parse_args() -> Opts {
         max_pixels,
         max_memory,
         max_time,
+        max_page_time: (max_page_time > 0.0).then_some(max_page_time),
         png,
         png_compress,
         jpeg,
