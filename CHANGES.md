@@ -18,6 +18,12 @@ limitations under the License.
 
 ## Unreleased
 
+- A page that ran out of memory inside PDFium could leave the process waiting
+  forever at the `-max-memory` limit instead of exiting 4; only `-max-time`
+  ended it. Releases 0.2.1 through 0.4.0 are affected. The process now exits 4
+  as documented. (pdfium-render's
+  `thread_safe` lock, which one rendering thread never needed, is no longer
+  built in.)
 - Linux: the default `-max-memory` (4096 MiB or half of memory) counts the
   process's cgroup limit, so in a container it is half of the container's
   memory, not of the host's. `-v` prints the default it would use.
