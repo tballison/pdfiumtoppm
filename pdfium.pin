@@ -14,8 +14,8 @@
 
 # The pdfium-binaries release that CI and the release archives use.
 # tests/bump_pdfium.py rewrites this file; the bump-pdfium workflow runs it weekly.
-tag chromium/8206
-sha256 d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89 pdfium-linux-x64.tgz
-sha256 f45c3e58b3d1a478533ac19fd8a508e19c6bb847a98de6b320c0e51b14628971 pdfium-linux-arm64.tgz
-sha256 6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489 pdfium-win-x64.tgz
-sha256 ff8b91a67548f723170700a4b6ca68d4facf40c12996b503f33b7a8b440fbc45 pdfium-mac-arm64.tgz
+tag chromium/8218
+sha256 56a043d7a70a28d990a6dad6a72c84f7587d41c5ed763c830da58e06e3fcbc3b pdfium-linux-x64.tgz
+sha256 5acb4dcb2110d5e9fbaea2c8ce2b604418e3ad3a2ca56802a880ae47856d3f4a pdfium-linux-arm64.tgz
+sha256 b2618ee0062c49b784d42457f8ec9a7fa600f2068f3a3da29abed81966eae6ec pdfium-win-x64.tgz
+sha256 2252fbdd084c6691da6b53629c2c512fcbe04cd20baae1eae3c4fb573e59f18f pdfium-mac-arm64.tgz
