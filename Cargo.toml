@@ -24,7 +24,7 @@ repository = "https://github.com/tballison/pdfiumtoppm"
 [dependencies]
 # all of its defaults but thread_safe: one thread calls PDFium here, and that feature's lock
 # stays held when PDFium fails with a C++ exception, hanging the exit. Re-check the defaults on a bump.
-pdfium-render = { version = "=0.9.6", default-features = false, features = ["pdfium_latest", "image_latest"] }
+pdfium-render = { version = "=0.9.8", default-features = false, features = ["pdfium_latest", "image_latest"] }
 image = { version = "=0.25.10", default-features = false }
 png = "=0.18.1"
 jpeg-encoder = { version = "=0.7.1", default-features = false, features = ["std", "simd"] }
