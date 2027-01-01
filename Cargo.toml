@@ -30,7 +30,7 @@ png = "=0.18.1"
 jpeg-encoder = { version = "=0.7.1", default-features = false, features = ["std", "simd"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.191"
+libc = "=0.2.192"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = [
